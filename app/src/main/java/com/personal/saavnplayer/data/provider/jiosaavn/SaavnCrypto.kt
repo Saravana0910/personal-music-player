@@ -47,13 +47,14 @@ object SaavnCrypto {
         has320KbpsFlag: Boolean
     ): List<StreamVariant> {
         val decrypted = decryptMediaUrl(encryptedMediaUrl) ?: return emptyList()
-        if (!QUALITY_REGEX.containsMatchIn(decrypted)) {
-            return listOf(StreamVariant(qualityLabel = "Standard", bitrateKbps = 96, url = decrypted))
-        }
+        val match = QUALITY_REGEX.find(decrypted)
+            ?: return listOf(StreamVariant(qualityLabel = "Standard", bitrateKbps = 96, url = decrypted))
+
+        val extension = match.groupValues[2]
         return BITRATES
             .filter { (kbps, _) -> kbps < 320 || has320KbpsFlag }
             .map { (kbps, label) ->
-                val url = QUALITY_REGEX.replaceFirst(decrypted) { match -> "_${kbps}${match.groupValues[2]}" }
+                val url = decrypted.replaceRange(match.range, "_${kbps}${extension}")
                 StreamVariant(qualityLabel = label, bitrateKbps = kbps, url = url)
             }
             .sortedByDescending { it.bitrateKbps }
