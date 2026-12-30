@@ -1,15 +1,22 @@
-*.iml
+# Gradle / build outputs
 .gradle/
-/local.properties
-/.idea/
-.DS_Store
-/build/
-/app/build/
-captures/
-.externalNativeBuild/
-.cxx/
+build/
+app/build/
+local.properties
 *.apk
 *.aab
+*.ap_
+*.dex
+
+# IDE / OS files
+.idea/
+*.iml
+.DS_Store
+
+# Signing keys & secrets (never commit these)
 *.jks
 *.keystore
-gradle-wrapper.jar
+keystore.properties
+*.b64
+*.pem
+*.p12
