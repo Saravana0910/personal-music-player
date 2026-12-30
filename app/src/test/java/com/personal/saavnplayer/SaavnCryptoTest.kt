@@ -56,6 +56,6 @@ class SaavnCryptoTest {
 
     @Test
     fun decodesHtmlEntities() {
-        assertEquals("Rock & Roll's "Best" <1>", SaavnCrypto.decodeHtmlEntities("Rock &amp; Roll&#039;s &quot;Best&quot; &lt;1&gt;"))
+        assertEquals("Rock & Roll's \"Best\" <1>", SaavnCrypto.decodeHtmlEntities("Rock &amp; Roll&#039;s &quot;Best&quot; &lt;1&gt;"))
     }
 }
