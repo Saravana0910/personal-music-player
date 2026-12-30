@@ -111,10 +111,15 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.guava)
+    implementation(libs.coil.compose)
 
-    // Restore the missing lines below using the exact aliases in gradle/libs.versions.toml:
-    // - Image loading (if used, e.g., Coil Compose)
-    // - Room runtime + ktx, plus ksp(...) compiler
-    // - DataStore Preferences (if used by SettingsRepository)
-    // - testImplementation(...) entries for the unit tests
+    implementation(libs.androidx.room.runtime)
+    implementation(libs.androidx.room.ktx)
+    ksp(libs.androidx.room.compiler)
+
+    implementation(libs.androidx.datastore.preferences)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.okhttp.mockwebserver)
 }
