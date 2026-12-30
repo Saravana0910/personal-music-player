@@ -95,7 +95,7 @@ class JioSaavnProviderTest {
     fun recommendationFiltersByLanguageMetadata() = runTest {
         val encTa = encrypt("https://aac.saavncdn.com/1/ta_96.mp4")
         val encHi = encrypt("https://aac.saavncdn.com/2/hi_96.mp4")
-        server.enqueue(MockResponse().setResponseCode(200).setBody("{"stationid": "st123"}"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"stationid": "st123"}"""))
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
                 """
