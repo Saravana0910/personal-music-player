@@ -1,125 +1,203 @@
-plugins {
-    alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
-    alias(libs.plugins.kotlin.compose)
-    alias(libs.plugins.kotlin.serialization)
-    alias(libs.plugins.ksp)
-}
 
-android {
-    namespace = "com.personal.saavnplayer"
-    compileSdk = 35
+name: Build Signed Release APK
 
-    defaultConfig {
-        applicationId = "com.personal.saavnplayer"
-        minSdk = 26
-        targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0-m4"
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
 
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        vectorDrawables {
-            useSupportLibrary = true
-        }
-    }
+permissions:
+  contents: read
 
-    val releaseKeystorePath = System.getenv("KEYSTORE_PATH")
-    val releaseStorePassword = System.getenv("KEYSTORE_PASSWORD")
-    val releaseKeyAlias = System.getenv("KEY_ALIAS")
-    val releaseKeyPassword = System.getenv("KEY_PASSWORD")
-    val hasReleaseSigning = !releaseKeystorePath.isNullOrBlank() &&
-        !releaseStorePassword.isNullOrBlank() &&
-        !releaseKeyAlias.isNullOrBlank() &&
-        !releaseKeyPassword.isNullOrBlank()
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
 
-    signingConfigs {
-        if (hasReleaseSigning) {
-            create("release") {
-                storeFile = file(requireNotNull(releaseKeystorePath))
-                storePassword = releaseStorePassword
-                keyAlias = releaseKeyAlias
-                keyPassword = releaseKeyPassword
-            }
-        }
-    }
+    steps:
+      # 1. Checkout source
+      - name: Checkout repository
+        uses: actions/checkout@v7
 
-    buildTypes {
-        debug {
-            isMinifyEnabled = false
-            applicationIdSuffix = ".debug"
-        }
-        release {
-            isMinifyEnabled = true
-            isShrinkResources = true
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
-            )
-            if (hasReleaseSigning) {
-                signingConfig = signingConfigs.getByName("release")
-            }
-        }
-    }
+      # 2. Setup Java 17
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
 
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
+      # 3. Setup Gradle 8.9
+      - name: Set up Gradle
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x gradlew
+            echo "GRADLE_CMD=./gradlew" >> "$GITHUB_ENV"
+            echo "Using repository Gradle wrapper"
+          else
+            echo "gradlew not found - downloading Gradle 8.9..."
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
+            curl -fsSL \
+              https://services.gradle.org/distributions/gradle-8.9-bin.zip \
+              -o "${RUNNER_TEMP}/gradle-8.9-bin.zip"
 
-    buildFeatures {
-        compose = true
-        buildConfig = true
-    }
+            unzip -q "${RUNNER_TEMP}/gradle-8.9-bin.zip" \
+              -d "${RUNNER_TEMP}"
 
-    packaging {
-        resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
-        }
-    }
+            chmod +x "${RUNNER_TEMP}/gradle-8.9/bin/gradle"
 
-    testOptions {
-        unitTests.isReturnDefaultValues = true
-    }
-}
+            echo "GRADLE_CMD=${RUNNER_TEMP}/gradle-8.9/bin/gradle" \
+              >> "$GITHUB_ENV"
 
-dependencies {
-    implementation(libs.androidx.core.ktx)
-    implementation(libs.androidx.activity.compose)
-    implementation(libs.androidx.lifecycle.runtime.ktx)
-    implementation(libs.androidx.lifecycle.runtime.compose)
-    implementation(libs.androidx.lifecycle.viewmodel.compose)
-    implementation(libs.androidx.navigation.compose)
+            "${RUNNER_TEMP}/gradle-8.9/bin/gradle" --version
+          fi
 
-    implementation(platform(libs.androidx.compose.bom))
-    implementation(libs.androidx.compose.ui)
-    implementation(libs.androidx.compose.ui.graphics)
-    implementation(libs.androidx.compose.ui.tooling.preview)
-    implementation(libs.androidx.compose.material3)
-    implementation(libs.androidx.compose.material.icons.extended)
-    debugImplementation(libs.androidx.compose.ui.tooling)
+      # 4. Check required GitHub secrets
+      - name: Verify signing secrets
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
 
-    implementation(libs.androidx.media3.exoplayer)
-    implementation(libs.androidx.media3.session)
-    implementation(libs.androidx.media3.common)
-    implementation(libs.androidx.media3.datasource.okhttp)
+          for var in \
+            RELEASE_KEYSTORE_BASE64 \
+            KEYSTORE_PASSWORD \
+            KEY_ALIAS \
+            KEY_PASSWORD
+          do
+            if [ -z "${!var}" ]; then
+              echo "::error::GitHub secret $var is missing or empty"
+              exit 1
+            fi
+          done
 
-    implementation(libs.okhttp)
-    implementation(libs.kotlinx.serialization.json)
-    implementation(libs.kotlinx.coroutines.android)
-    implementation(libs.kotlinx.coroutines.guava)
-    implementation(libs.coil.compose)
+          echo "All required signing secrets are present."
 
-    implementation(libs.androidx.room.runtime)
-    implementation(libs.androidx.room.ktx)
-    ksp(libs.androidx.room.compiler)
+      # 5. Decode keystore
+      - name: Decode release keystore
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
 
-    implementation(libs.androidx.datastore.preferences)
+          KEYSTORE="${RUNNER_TEMP}/release.jks"
 
-    testImplementation(libs.junit)
-    testImplementation(libs.kotlinx.coroutines.test)
-    testImplementation(libs.okhttp.mockwebserver)
-}
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" \
+            | tr -d '[:space:]' \
+            | base64 --decode > "$KEYSTORE"
+
+          if [ ! -s "$KEYSTORE" ]; then
+            echo "::error::Decoded keystore is empty"
+            exit 1
+          fi
+
+          echo "Keystore decoded successfully."
+          echo "Keystore size: $(stat -c%s "$KEYSTORE") bytes"
+
+      # 6. Validate keystore password and alias
+      - name: Validate keystore and signing alias
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+
+          KEYSTORE="${RUNNER_TEMP}/release.jks"
+
+          echo "Checking keystore format, password and alias..."
+
+          keytool -list \
+            -keystore "$KEYSTORE" \
+            -storepass "$KEYSTORE_PASSWORD" \
+            -alias "$KEY_ALIAS"
+
+          echo "Keystore and alias validation passed."
+
+      # 7. Build signed release APK
+      - name: Build Signed Release APK
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          "$GRADLE_CMD" assembleRelease --no-daemon
+
+      # 8. Verify APK exists
+      - name: Verify Release APK
+        run: |
+          set -euo pipefail
+
+          APK_DIR="app/build/outputs/apk/release"
+
+          if [ ! -d "$APK_DIR" ]; then
+            echo "::error::Release APK directory not found"
+            exit 1
+          fi
+
+          APK=$(find "$APK_DIR" -maxdepth 1 \
+            -type f -name "*.apk" \
+            ! -name "*-unsigned.apk" \
+            | head -n 1)
+
+          if [ -z "$APK" ]; then
+            echo "::error::Signed release APK not found"
+            exit 1
+          fi
+
+          echo "Release APK generated successfully:"
+          ls -lh "$APK"
+
+      # 9. Verify APK signature
+      - name: Verify APK signature
+        env:
+          ANDROID_HOME: ${{ runner.temp }}/android-sdk
+        run: |
+          set -euo pipefail
+
+          SDK="${ANDROID_HOME}"
+
+          if [ ! -d "$SDK/build-tools" ]; then
+            SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          fi
+
+          APKSIGNER=$(find "$SDK/build-tools" \
+            -name apksigner \
+            -type f \
+            | sort -V \
+            | tail -n 1)
+
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found"
+            exit 1
+          fi
+
+          APK=$(find app/build/outputs/apk/release \
+            -maxdepth 1 \
+            -type f -name "*.apk" \
+            ! -name "*-unsigned.apk" \
+            | head -n 1)
+
+          "$APKSIGNER" verify --verbose "$APK"
+
+          echo "APK signature verification passed."
+
+      # 10. Upload APK artifact
+      - name: Upload Signed Release APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: personal-music-player-release
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      # 11. Cleanup secrets from runner filesystem
+      - name: Remove keystore from runner
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP}/release.jks"
+          rm -f "${RUNNER_TEMP}/gradle-8.9-bin.zip"
