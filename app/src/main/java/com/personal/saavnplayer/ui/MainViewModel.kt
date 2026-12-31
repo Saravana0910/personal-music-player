@@ -6,7 +6,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import coil.imageLoader
 import com.personal.saavnplayer.MusicApp
+import com.personal.saavnplayer.data.prefs.ArtistPreferences
 import com.personal.saavnplayer.data.prefs.UserSettings
+import com.personal.saavnplayer.data.provider.lyrics.LrclibProvider
 import com.personal.saavnplayer.domain.model.AlbumDetail
 import com.personal.saavnplayer.domain.model.AlbumSummary
 import com.personal.saavnplayer.domain.model.AppResult
@@ -15,7 +17,6 @@ import com.personal.saavnplayer.domain.model.ArtistSummary
 import com.personal.saavnplayer.domain.model.AudioQualityPreference
 import com.personal.saavnplayer.domain.model.DetailTarget
 import com.personal.saavnplayer.domain.model.LanguageOption
-import com.personal.saavnplayer.domain.model.LyricsResult
 import com.personal.saavnplayer.domain.model.PlaylistDetail
 import com.personal.saavnplayer.domain.model.PlaylistSummary
 import com.personal.saavnplayer.domain.model.RepeatModeOption
@@ -35,6 +36,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class SearchUiState(
     val query: String = "",
@@ -55,13 +57,6 @@ data class DetailUiState(
     val album: AlbumDetail? = null,
     val artist: ArtistDetail? = null,
     val playlist: PlaylistDetail? = null
-)
-
-data class LyricsUiState(
-    val songId: String? = null,
-    val isLoading: Boolean = false,
-    val result: LyricsResult? = null,
-    val error: String? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -93,16 +88,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _languageOptions.update { RecommendationLanguageFilter.mergeDiscoveredLanguages(it, songs) }
     }
     val homeState get() = home.state
+    private val spotlight = ArtistSpotlight(provider, viewModelScope, SystemClock::elapsedRealtime)
+    val artistPicks get() = spotlight.state
 
     // Observe persisted preferences only while the Home screen is started. This avoids
     // a speculative "All Languages" request before DataStore returns its first value.
     fun observeHome(): Job = viewModelScope.launch {
-        settingsRepo.settingsFlow.map { it.recommendedLanguage }.distinctUntilChanged().collect {
-            home.show(it)
+        settingsRepo.settingsFlow.map { it.recommendedLanguage to it.preferredArtists }
+            .distinctUntilChanged().collect { (language, artists) ->
+                home.show(language, mix = homeState.value.mix)
+                spotlight.show(language, artists)
+            }
+    }
+
+    fun selectMix(mix: HomeMix) {
+        home.show(settings.value.recommendedLanguage, mix = mix)
+    }
+
+    fun refreshHome() {
+        home.show(settings.value.recommendedLanguage, refresh = true, mix = homeState.value.mix)
+        refreshArtist()
+    }
+
+    fun refreshArtist() {
+        val saved = settings.value
+        spotlight.show(saved.recommendedLanguage, saved.preferredArtists, refresh = true)
+    }
+
+    suspend fun findArtists(query: String): AppResult<List<ArtistSummary>> = withContext(Dispatchers.Default) {
+        when (val result = provider.searchArtists(query, limit = ArtistPreferences.MAX_ARTISTS)) {
+            is AppResult.Success -> AppResult.Success(ArtistPreferences.cards(result.data))
+            is AppResult.Error -> result
         }
     }
 
-    fun refreshHome() = home.show(settings.value.recommendedLanguage, refresh = true)
+    fun savePreferredArtists(artists: List<ArtistSummary>) {
+        viewModelScope.launch { settingsRepo.setPreferredArtists(artists) }
+    }
 
     private val _searchState = MutableStateFlow(SearchUiState())
     val searchState: StateFlow<SearchUiState> = _searchState.asStateFlow()
@@ -110,8 +132,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _detailState = MutableStateFlow(DetailUiState())
     val detailState: StateFlow<DetailUiState> = _detailState.asStateFlow()
 
-    private val _lyricsState = MutableStateFlow(LyricsUiState())
-    val lyricsState: StateFlow<LyricsUiState> = _lyricsState.asStateFlow()
+    private val lrclib by lazy { LrclibProvider() }
+    private val lyrics = LyricsLoader(viewModelScope, provider::getLyrics) { song -> lrclib.lookup(song) }
+    val lyricsState = lyrics.state
 
     private var searchJob: Job? = null
     private var detailJob: Job? = null
@@ -229,16 +252,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return previous != null
     }
 
-    fun loadLyricsFor(songId: String) {
-        if (_lyricsState.value.songId == songId && _lyricsState.value.result != null) return
-        _lyricsState.value = LyricsUiState(songId = songId, isLoading = true)
-        viewModelScope.launch {
-            when (val res = provider.getLyrics(songId)) {
-                is AppResult.Success -> _lyricsState.update { it.copy(isLoading = false, result = res.data) }
-                is AppResult.Error -> _lyricsState.update { it.copy(isLoading = false, error = res.message) }
-            }
-        }
+    fun loadLyricsFor(song: Song, retry: Boolean = false) {
+        lyrics.show(song, settings.value.lrclibEnabled, retry)
     }
+
+    fun dismissLyrics() = lyrics.dismiss()
 
     fun toggleFavorite(song: Song) {
         viewModelScope.launch {
@@ -268,6 +286,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // Settings updates
     fun setRecommendedLanguage(language: LanguageOption) {
         viewModelScope.launch { settingsRepo.setRecommendedLanguage(language) }
+    }
+
+    fun setLrclibEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setLrclibEnabled(enabled) }
     }
 
     fun setAutoplayEnabled(enabled: Boolean) {

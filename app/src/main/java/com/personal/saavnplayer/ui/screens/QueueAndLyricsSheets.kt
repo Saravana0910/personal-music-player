@@ -14,8 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -32,12 +31,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.personal.saavnplayer.data.provider.lyrics.LineTimings
+import com.personal.saavnplayer.domain.model.LyricLine
 import com.personal.saavnplayer.domain.model.LyricsResult
 import com.personal.saavnplayer.playback.PlaybackUiState
 import com.personal.saavnplayer.ui.LyricsUiState
@@ -152,87 +159,106 @@ fun QueueBottomSheet(
 @Composable
 fun LyricsBottomSheet(
     lyricsState: LyricsUiState,
-    currentPositionMs: Long,
+    trackTitle: String,
+    currentPositionMs: () -> Long,
+    lrclibEnabled: Boolean,
+    onRetry: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = CardSurface
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 520.dp)
-                .padding(horizontal = 22.dp)
-                .padding(bottom = 28.dp)
+            modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp)
+                .padding(horizontal = 22.dp).padding(bottom = 24.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Lyrics", color = TextPrimary, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Lyrics", color = TextPrimary, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+                    Text(trackTitle, color = TextSecondary, fontSize = 13.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (lyricsState.isLoading) {
+                    CircularProgressIndicator(Modifier.size(20.dp), color = MintAccent, strokeWidth = 2.dp)
+                }
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextSecondary)
                 }
             }
-            HorizontalDivider(color = HairlineDivider, modifier = Modifier.padding(bottom = 16.dp))
-
-            when {
-                lyricsState.isLoading -> {
-                    Box(modifier = Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = MintAccent)
-                    }
-                }
-                lyricsState.error != null -> {
-                    Text(lyricsState.error, color = TextSecondary, fontSize = 14.sp)
-                }
-                lyricsState.result is LyricsResult.Synced -> {
-                    val lines = lyricsState.result.lines
-                    val activeIndex = lines.indexOfLast { it.timestampMs <= currentPositionMs }.coerceAtLeast(0)
-                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                        lines.forEachIndexed { idx, line ->
-                            val isActive = idx == activeIndex
-                            Text(
-                                text = line.text,
-                                color = if (isActive) MintAccent else TextMuted,
-                                fontSize = if (isActive) 18.sp else 15.sp,
-                                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                                modifier = Modifier.padding(vertical = 6.dp)
-                            )
-                        }
-                    }
-                }
-                lyricsState.result is LyricsResult.Plain -> {
-                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                        Text(
-                            text = lyricsState.result.text,
-                            color = TextPrimary,
-                            fontSize = 15.sp,
-                            lineHeight = 24.sp
-                        )
-                    }
-                }
-                lyricsState.result is LyricsResult.Unavailable -> {
-                    Text(
-                        text = lyricsState.result.reason,
-                        color = TextSecondary,
-                        fontSize = 14.sp,
-                        lineHeight = 21.sp
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = "No lyric text or timestamps have been fabricated.",
-                        color = TextMuted,
-                        fontSize = 12.sp
-                    )
-                }
-                else -> {
-                    Text("No lyrics available for this track.", color = TextSecondary, fontSize = 14.sp)
+            HorizontalDivider(color = HairlineDivider, modifier = Modifier.padding(vertical = 14.dp))
+            val result = lyricsState.result
+            val source = when {
+                result is LyricsResult.Excerpt -> "JioSaavn · Excerpt only"
+                result is LyricsResult.Plain || result is LyricsResult.Synced ->
+                    if (lyricsState.fromLrclib) "LRCLIB" else "JioSaavn"
+                else -> null
+            }
+            if (source != null) {
+                Text(source, color = MintAccent, fontSize = 13.sp, modifier = Modifier.padding(bottom = 10.dp))
+            }
+            if (lyricsState.notice != null) {
+                Text(lyricsState.notice, color = TextSecondary, fontSize = 14.sp, modifier = Modifier.padding(bottom = 8.dp))
+            }
+            if (lyricsState.error != null || result is LyricsResult.Unavailable) {
+                val message = lyricsState.error ?: (result as? LyricsResult.Unavailable)?.reason.orEmpty()
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(message, color = TextSecondary, fontSize = 14.sp,
+                        lineHeight = 21.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onRetry) { Text("Retry", color = MintAccent) }
                 }
             }
+            if (!lrclibEnabled && !lyricsState.isLoading &&
+                result !is LyricsResult.Plain && result !is LyricsResult.Synced) {
+                Text("For a full lyrics lookup, enable LRCLIB in Settings → Lyrics.",
+                    color = TextSecondary, fontSize = 13.sp, lineHeight = 19.sp,
+                    modifier = Modifier.padding(vertical = 10.dp))
+            }
+            key(lyricsState.songId) {
+                when (result) {
+                    is LyricsResult.Synced -> TimedLines(result.lines, currentPositionMs)
+                    is LyricsResult.Plain -> PlainLines(result.text)
+                    is LyricsResult.Excerpt -> PlainLines(result.text)
+                    else -> Unit
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlainLines(text: String) {
+    val lines = remember(text) { text.lines() }
+    LazyColumn(Modifier.fillMaxWidth()) {
+        itemsIndexed(lines) { _, line ->
+            Text(line, color = TextPrimary, fontSize = 16.sp, lineHeight = 25.sp,
+                modifier = Modifier.padding(vertical = 2.dp))
+        }
+    }
+}
+
+@Composable
+private fun TimedLines(lines: List<LyricLine>, position: () -> Long) {
+    val scroll = rememberLazyListState()
+    val clock by rememberUpdatedState(position)
+    val active by remember(lines) {
+        derivedStateOf { LineTimings.activeIndex(lines, clock()) }
+    }
+    LaunchedEffect(active) {
+        val target = (active - 1).coerceAtLeast(0)
+        if (kotlin.math.abs(scroll.firstVisibleItemIndex - target) > 5) scroll.scrollToItem(target)
+        else scroll.animateScrollToItem(target)
+    }
+    LazyColumn(Modifier.fillMaxWidth(), state = scroll) {
+        itemsIndexed(lines) { index, line ->
+            val highlight = index == active
+            Text(
+                line.text, color = if (highlight) MintAccent else TextMuted,
+                fontSize = 17.sp, lineHeight = 24.sp,
+                fontWeight = if (highlight) FontWeight.SemiBold else FontWeight.Normal,
+                modifier = Modifier.padding(vertical = 7.dp)
+            )
         }
     }
 }

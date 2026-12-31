@@ -37,14 +37,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.personal.saavnplayer.domain.model.LyricsResult
 import com.personal.saavnplayer.domain.model.Song
 import com.personal.saavnplayer.playback.PlaybackUiState
 import com.personal.saavnplayer.ui.BackStep
 import com.personal.saavnplayer.ui.HomeUiState
+import com.personal.saavnplayer.ui.LyricsUiState
 import com.personal.saavnplayer.ui.backStep
 import com.personal.saavnplayer.ui.selectTab
 import com.personal.saavnplayer.ui.MainViewModel
 import com.personal.saavnplayer.ui.components.ActiveTrackQualityDialog
+import com.personal.saavnplayer.ui.components.ArtistPicker
 import com.personal.saavnplayer.ui.components.LanguagePickerDialog
 import com.personal.saavnplayer.ui.components.MainTab
 import com.personal.saavnplayer.ui.components.MiniPlayerBar
@@ -104,6 +107,7 @@ private fun MusicPlayerRoot(viewModel: MainViewModel) {
     val tabState = rememberSaveableStateHolder()
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
+    var showArtistPicker by rememberSaveable { mutableStateOf(false) }
     var showQualityPrefDialog by remember { mutableStateOf(false) }
     var showActiveQualityDialog by remember { mutableStateOf(false) }
     var showRepeatDialog by remember { mutableStateOf(false) }
@@ -167,20 +171,23 @@ private fun MusicPlayerRoot(viewModel: MainViewModel) {
                                 }
                                 val recentPlays by viewModel.recentPlays.collectAsStateWithLifecycle()
                                 val shelf by viewModel.homeState.collectAsStateWithLifecycle()
+                                val picks by viewModel.artistPicks.collectAsStateWithLifecycle()
                                 val language = settings.recommendedLanguage
                                 val homeState = if (shelf.language == language) shelf
                                     else HomeUiState(language = language, isLoading = true)
                                 HomeScreen(
-                                    currentSong = playbackState.currentSong,
-                                    isPlaying = playbackState.isPlaying,
+                                    currentSongId = playbackState.currentSong?.id,
+                                    preferredArtists = settings.preferredArtists,
+                                    artistPicks = picks,
+                                    onRefreshArtist = viewModel::refreshArtist,
+                                    onSelectMix = viewModel::selectMix,
                                     recentPlays = recentPlays,
                                     homeState = homeState,
-                                    selectedLanguage = settings.recommendedLanguage,
                                     onOpenSettings = { navigate(MainTab.SETTINGS) },
                                     onOpenSearch = { navigate(MainTab.SEARCH) },
                                     onOpenLanguagePicker = { showLanguageDialog = true },
-                                    onOpenNowPlaying = { showNowPlaying = true },
-                                    onTogglePlayPause = viewModel.playback::togglePlayPause,
+                                    onOpenArtistPicker = { showArtistPicker = true },
+                                    onOpenDetail = viewModel::openDetail,
                                     onPlaySong = { song, list -> viewModel.playback.playSong(song, list) },
                                     onPlayNext = viewModel.playback::playNext,
                                     onAddToQueue = viewModel.playback::addToQueue,
@@ -226,6 +233,8 @@ private fun MusicPlayerRoot(viewModel: MainViewModel) {
                                 SettingsScreen(
                                     settings = settings,
                                     onOpenLanguagePicker = { showLanguageDialog = true },
+                                    onOpenArtistPicker = { showArtistPicker = true },
+                                    onToggleLrclib = viewModel::setLrclibEnabled,
                                     onToggleAutoplay = viewModel::setAutoplayEnabled,
                                     onOpenQualityPicker = { showQualityPrefDialog = true },
                                     onToggleShuffle = viewModel::setShuffleEnabled,
@@ -241,10 +250,9 @@ private fun MusicPlayerRoot(viewModel: MainViewModel) {
                 }
             }
 
-            // Persistent Mini-Player above bottom navigation (shown whenever a song is loaded
-            // outside the Home hero view or actively playing on any tab)
+            // A single pinned bar on all tabs, including Home, while playing or paused.
             val currentSong = playbackState.currentSong
-            if (currentSong != null && (currentTab != MainTab.HOME || detailState.target != null)) {
+            if (currentSong != null) {
                 MiniPlayerBar(
                     song = currentSong,
                     isPlaying = playbackState.isPlaying,
@@ -280,10 +288,7 @@ private fun MusicPlayerRoot(viewModel: MainViewModel) {
                 onCycleRepeat = viewModel.playback::cycleRepeatMode,
                 onToggleFavorite = viewModel::toggleFavorite,
                 onOpenQueue = { showQueueSheet = true },
-                onOpenLyrics = {
-                    fullPlayer.currentSong?.id?.let(viewModel::loadLyricsFor)
-                    showLyricsSheet = true
-                },
+                onOpenLyrics = { if (fullPlayer.currentSong != null) showLyricsSheet = true },
                 onOpenQualityPicker = { showActiveQualityDialog = true },
                 onStartRadio = viewModel.playback::startSongRadio,
                 onOpenDetail = viewModel::openPlayerAlbum,
@@ -303,6 +308,18 @@ private fun MusicPlayerRoot(viewModel: MainViewModel) {
                 showLanguageDialog = false
             },
             onDismiss = { showLanguageDialog = false }
+        )
+    }
+
+    if (showArtistPicker) {
+        ArtistPicker(
+            selected = settings.preferredArtists,
+            search = viewModel::findArtists,
+            onSave = {
+                viewModel.savePreferredArtists(it)
+                showArtistPicker = false
+            },
+            onDismiss = { showArtistPicker = false }
         )
     }
 
@@ -355,11 +372,26 @@ private fun MusicPlayerRoot(viewModel: MainViewModel) {
 
     if (showLyricsSheet) {
         val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
-        val lyricPlayer by player.state.collectAsStateWithLifecycle()
-        LyricsBottomSheet(
-            lyricsState = lyricsState,
-            currentPositionMs = lyricPlayer.positionMs,
-            onDismiss = { showLyricsSheet = false }
-        )
+        val track = playbackState.currentSong
+        if (track == null) {
+            LaunchedEffect(Unit) { showLyricsSheet = false }
+        } else {
+            LifecycleStartEffect(track.id, settings.lrclibEnabled) {
+                viewModel.loadLyricsFor(track)
+                onStopOrDispose { viewModel.dismissLyrics() }
+            }
+            val position = if (lyricsState.result is LyricsResult.Synced) {
+                player.state.collectAsStateWithLifecycle()
+            } else null
+            LyricsBottomSheet(
+                lyricsState = lyricsState.takeIf { it.songId == track.id }
+                    ?: LyricsUiState(songId = track.id, isLoading = true),
+                trackTitle = track.title,
+                currentPositionMs = { position?.value?.positionMs ?: 0L },
+                lrclibEnabled = settings.lrclibEnabled,
+                onRetry = { viewModel.loadLyricsFor(track, retry = true) },
+                onDismiss = { showLyricsSheet = false }
+            )
+        }
     }
 }

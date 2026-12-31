@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.personal.saavnplayer.domain.model.ArtistSummary
 import com.personal.saavnplayer.domain.model.AudioQualityPreference
 import com.personal.saavnplayer.domain.model.LanguageOption
 import com.personal.saavnplayer.domain.model.RepeatModeOption
@@ -21,13 +22,17 @@ data class UserSettings(
     val audioQuality: AudioQualityPreference = AudioQualityPreference.BEST_AVAILABLE,
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatModeOption = RepeatModeOption.OFF,
-    val amoledPureBlack: Boolean = true
+    val amoledPureBlack: Boolean = true,
+    val preferredArtists: List<ArtistSummary> = emptyList(),
+    val lrclibEnabled: Boolean = false
 )
 
 class SettingsRepository(private val context: Context) {
 
     private object Keys {
         val RECOMMENDED_LANGUAGE = stringPreferencesKey("recommended_language")
+        val LRCLIB_ENABLED = booleanPreferencesKey("lrclib_enabled")
+        val PREFERRED_ARTISTS = stringPreferencesKey("preferred_artists")
         val AUTOPLAY_ENABLED = booleanPreferencesKey("autoplay_enabled")
         val AUDIO_QUALITY = stringPreferencesKey("audio_quality")
         val SHUFFLE_ENABLED = booleanPreferencesKey("shuffle_enabled")
@@ -41,6 +46,8 @@ class SettingsRepository(private val context: Context) {
         val repeatName = prefs[Keys.REPEAT_MODE] ?: RepeatModeOption.OFF.name
         UserSettings(
             recommendedLanguage = LanguageOption.fromCode(langCode),
+            preferredArtists = ArtistPreferences.decode(prefs[Keys.PREFERRED_ARTISTS]),
+            lrclibEnabled = prefs[Keys.LRCLIB_ENABLED] ?: false,
             autoplayEnabled = prefs[Keys.AUTOPLAY_ENABLED] ?: true,
             audioQuality = runCatching { AudioQualityPreference.valueOf(qualityName) }
                 .getOrDefault(AudioQualityPreference.BEST_AVAILABLE),
@@ -53,6 +60,17 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setRecommendedLanguage(language: LanguageOption) {
         context.settingsDataStore.edit { it[Keys.RECOMMENDED_LANGUAGE] = language.code }
+    }
+
+    suspend fun setLrclibEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.LRCLIB_ENABLED] = enabled }
+    }
+
+    suspend fun setPreferredArtists(artists: List<ArtistSummary>) {
+        context.settingsDataStore.edit { prefs ->
+            if (artists.isEmpty()) prefs.remove(Keys.PREFERRED_ARTISTS)
+            else prefs[Keys.PREFERRED_ARTISTS] = ArtistPreferences.encode(artists)
+        }
     }
 
     suspend fun setAutoplayEnabled(enabled: Boolean) {

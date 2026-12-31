@@ -4,6 +4,10 @@ import com.personal.saavnplayer.data.provider.jiosaavn.JioSaavnProvider
 import com.personal.saavnplayer.domain.model.LanguageOption
 import com.personal.saavnplayer.domain.model.Song
 import com.personal.saavnplayer.domain.model.StreamVariant
+import com.personal.saavnplayer.data.prefs.ArtistPreferences
+import com.personal.saavnplayer.domain.model.ArtistSummary
+import com.personal.saavnplayer.ui.ArtistSpotlight
+import com.personal.saavnplayer.ui.HomeMix
 import com.personal.saavnplayer.ui.HomeRecommendations
 import com.personal.saavnplayer.ui.screens.recommendationQueue
 import kotlinx.coroutines.CoroutineScope
@@ -138,6 +142,59 @@ class HomeRecommendationsTest {
         assertTrue(result.recommendations.isEmpty())
         assertTrue(result.emptyLanguageMessage.orEmpty().contains("Tamil"))
         assertNull(result.error)
+    }
+
+    @Test fun moodsAndLanguageHaveIndependentCoversAndCaches() = runBlocking {
+        val home = feed(this)
+        reply("""{"results":[
+            {"id":"ta","title":"First","more_info":{"language":"Tamil","song_count":"2"}},
+            {"id":"en","title":"Other","more_info":{"language":"english"}},
+            {"id":"unknown","title":"Tamil"}]}""")
+        reply(album(row("t", "tamil")))
+        home.show(tamil, mix = HomeMix.LOVE)
+        val love = home.ready()
+        assertEquals("ta", love.playlists.single().id)
+        assertEquals(2, love.playlists.single().songCount)
+        assertEquals("Tamil love songs", server.takeRequest().requestUrl!!.queryParameter("q"))
+        server.takeRequest()
+        reply(lists)
+        reply(album(row("p", "tamil")))
+        home.show(tamil, mix = HomeMix.PARTY)
+        assertEquals("p", home.ready().recommendations.single().id)
+        home.show(tamil, mix = HomeMix.LOVE)
+        assertEquals(love, home.ready())
+        assertEquals(4, server.requestCount)
+    }
+
+    @Test fun artistCardsRoundTripWithoutDuplicatesOrFullSizeImages() {
+        val first = ArtistSummary("a", "Sample", "Artist", "small", "large")
+        val saved = ArtistPreferences.encode(listOf(first, first, first.copy(id = "")))
+        assertEquals(listOf(first.copy(artworkLargeUrl = null)), ArtistPreferences.decode(saved))
+        assertTrue(ArtistPreferences.decode("invalid").isEmpty())
+        assertTrue(ArtistPreferences.decode(null).isEmpty())
+        assertEquals(12, ArtistPreferences.cards((0..25).map { first.copy(id = it.toString()) }).size)
+    }
+
+    @Test fun artistFeedIsOptionalBoundedAndRotatesWithoutLeakingLanguages() = runBlocking {
+        val artists = listOf(ArtistSummary("1", "A", "Artist"), ArtistSummary("2", "B", "Artist"))
+        val spotlight = ArtistSpotlight(JioSaavnProvider(server.url("/api.php").toString()), this) { time }
+        spotlight.show(tamil, emptyList())
+        assertEquals(0, server.requestCount)
+        reply("""{"topSongs":{"songs":[${row("x", "Tamil")},${row("y", "Hindi")}]}}""")
+        spotlight.show(tamil, artists)
+        val ready = withTimeout(5_000) { spotlight.state.first { !it.isLoading } }
+        assertEquals(listOf("x"), ready.songs.map { it.id })
+        spotlight.show(tamil, artists)
+        assertEquals(1, server.requestCount)
+        assertEquals("1", server.takeRequest().requestUrl!!.queryParameter("artistId"))
+        reply("{}", 503)
+        spotlight.show(tamil, artists, refresh = true)
+        val next = withTimeout(5_000) { spotlight.state.first { !it.isLoading } }
+        assertTrue(next.failed)
+        assertTrue(next.songs.isEmpty())
+        assertEquals("2", server.takeRequest().requestUrl!!.queryParameter("artistId"))
+        spotlight.show(tamil, emptyList())
+        assertNull(spotlight.state.value.artist)
     }
 
     @Test fun queueRetainsTheTappedSummaryAndAlreadyResolvedTracksInOrder() {

@@ -2,6 +2,7 @@ package com.personal.saavnplayer.ui
 
 import com.personal.saavnplayer.domain.model.AppResult
 import com.personal.saavnplayer.domain.model.LanguageOption
+import com.personal.saavnplayer.domain.model.PlaylistSummary
 import com.personal.saavnplayer.domain.model.Song
 import com.personal.saavnplayer.domain.provider.MusicProvider
 import com.personal.saavnplayer.domain.util.RecommendationLanguageFilter
@@ -10,6 +11,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,18 +20,39 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 import kotlin.coroutines.coroutineContext
 
+enum class HomeMix(val label: String, private val seed: String) {
+    PICKS("For you", "hits"),
+    LOVE("Love songs", "love songs"),
+    MELODIES("Melodies", "melodies"),
+    PARTY("Party", "party songs"),
+    CHILL("Chill", "chill songs");
+
+    fun query(language: LanguageOption) = when {
+        !language.isAll -> "${language.displayName} $seed"
+        this == PICKS -> "Top hits"
+        else -> seed
+    }
+}
+
 data class HomeUiState(
     val language: LanguageOption = LanguageOption.ALL,
     val isLoading: Boolean = false,
     val recommendations: List<Song> = emptyList(),
     val error: String? = null,
-    val emptyLanguageMessage: String? = null
+    val emptyLanguageMessage: String? = null,
+    val mix: HomeMix = HomeMix.PICKS,
+    val playlists: List<PlaylistSummary> = emptyList()
 )
 
-/**
- * Main-thread owner for one Home shelf. No station creation, history writes,
- * player operations, or background refresh timer. Only catalog work goes off Main.
- */
+internal fun homeSongs(rows: List<Song>, language: LanguageOption): List<Song> =
+    RecommendationLanguageFilter.filterRecommendations(rows, language)
+        .asSequence()
+        .filter { it.id.isNotBlank() && it.title.isNotBlank() }
+        .distinctBy { it.id }
+        .take(12)
+        .toList()
+
+/** One playlist lookup supplies both the playlist covers and the seed for song tiles. */
 internal class HomeRecommendations(
     private val provider: MusicProvider,
     private val scope: CoroutineScope,
@@ -37,110 +60,110 @@ internal class HomeRecommendations(
     private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val onSongs: (List<Song>) -> Unit = {}
 ) {
-    private data class Batch(val songs: List<Song>, val playlistId: String?, val fetchedAt: Long)
-    private val cache = LinkedHashMap<String, Batch>(4, 0.75f, true)
+    private data class Key(val language: LanguageOption, val mix: HomeMix)
+    private data class Batch(
+        val songs: List<Song>, val playlists: List<PlaylistSummary>,
+        val playlistId: String?, val fetchedAt: Long
+    )
+    private val cache = LinkedHashMap<Key, Batch>(4, 0.75f, true)
     private val current = MutableStateFlow(HomeUiState(isLoading = true))
     val state = current.asStateFlow()
     private var request: Job? = null
 
-    // Called on Home entry, foregrounding, or a change to the saved language.
-    fun show(language: LanguageOption, refresh: Boolean = false) {
-        if (current.value.language == language && request?.isActive == true) return
+    fun show(language: LanguageOption, refresh: Boolean = false, mix: HomeMix = HomeMix.PICKS) {
+        val key = Key(language, mix)
+        val mixChanged = current.value.mix != mix
+        if (current.value.language == language && current.value.mix == mix && request?.isActive == true) return
         request?.cancel()
-        val prior = cache[language.code]
+        val prior = cache[key]
         val age = prior?.let { now() - it.fetchedAt } ?: Long.MAX_VALUE
-        if (!refresh && prior != null && age in 0 until FRESH_MS) {
-            current.value = HomeUiState(language, recommendations = prior.songs)
-            return
-        }
-        val previous = if (age in 0 until MAX_AGE_MS) prior?.songs.orEmpty() else emptyList()
-        current.value = HomeUiState(language, isLoading = true, recommendations = previous)
+        val previous = prior?.takeIf { age in 0 until MAX_AGE_MS }
+        val fresh = !refresh && previous != null && age in 0 until FRESH_MS
+        current.value = HomeUiState(
+            language = language, mix = mix, isLoading = !fresh,
+            recommendations = previous?.songs.orEmpty(), playlists = previous?.playlists.orEmpty()
+        )
+        if (fresh) return
         request = scope.launch {
             val result = try {
-                withContext(dispatcher) { load(language, prior?.playlistId) }
+                if (mixChanged) delay(180)
+                val lists = withContext(dispatcher) { provider.searchPlaylists(mix.query(language), limit = 8) }
+                ensureActive()
+                val valid = (lists as? AppResult.Success<List<PlaylistSummary>>)?.data.orEmpty()
+                    .asSequence().filter { it.id.isNotBlank() && it.title.isNotBlank() }
+                    .distinctBy { it.id }.take(8).toList()
+                val covers = valid.filter {
+                    language.isAll || RecommendationLanguageFilter.normalize(it.language) == language.code
+                }
+                // Render covers even if the request for songs is slow or fails.
+                if (covers.isNotEmpty()) current.value = current.value.copy(playlists = covers)
+                val seeds = covers.ifEmpty { valid.filter { it.language.isNullOrBlank() } }
+                withContext(dispatcher) {
+                    loadSongs(key, prior?.playlistId, seeds, covers, lists as? AppResult.Error)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 AppResult.Error("Recommendations are unavailable. Please retry.")
             }
-            // The provider may still finish a blocking request after the user switches.
             ensureActive()
-            when (result) {
-                is AppResult.Success -> {
-                    val batch = result.data
-                    if (batch.songs.isNotEmpty()) {
-                        cache[language.code] = batch
-                        if (cache.size > MAX_LANGUAGES) cache.remove(cache.keys.first())
-                        onSongs(batch.songs)
-                        current.value = HomeUiState(language, recommendations = batch.songs)
-                    } else if (previous.isNotEmpty()) {
-                        current.value = HomeUiState(language, recommendations = previous,
-                            error = "No new recommendations. Showing the previous selection.")
-                    } else {
-                        val label = if (language.isAll) "" else "${language.displayName} "
-                        current.value = HomeUiState(language,
-                            emptyLanguageMessage = "No ${label}recommendations right now. Try again later.")
-                    }
+            val batch = (result as? AppResult.Success<Batch>)?.data
+            val songs = batch?.songs.orEmpty()
+            val lists = batch?.playlists.orEmpty().ifEmpty { previous?.playlists.orEmpty() }
+            val label = if (language.isAll) "" else "${language.displayName} "
+            current.value = when {
+                songs.isNotEmpty() && batch != null -> {
+                    cache[key] = batch.copy(playlists = lists)
+                    if (cache.size > 3) cache.remove(cache.keys.first())
+                    onSongs(songs)
+                    HomeUiState(language, recommendations = songs, mix = mix, playlists = lists)
                 }
-                is AppResult.Error -> current.value = HomeUiState(
-                    language, recommendations = previous,
-                    error = if (previous.isEmpty()) "Couldn’t load recommendations. Please retry."
-                            else "Couldn’t refresh. Showing the previous selection."
-                )
+                previous != null -> current.value.copy(isLoading = false,
+                    error = "Couldn’t refresh. Showing the previous selection.")
+                result is AppResult.Error -> current.value.copy(isLoading = false,
+                    error = "Couldn’t load recommendations. Please retry.")
+                else -> current.value.copy(isLoading = false, playlists = lists,
+                    emptyLanguageMessage = "No ${label}recommendations right now. Try another mix.")
             }
         }
     }
 
-    private suspend fun load(language: LanguageOption, previousId: String?): AppResult<Batch> {
-        // The existing search terms often match playlist titles better than song titles.
-        val query = if (language.isAll) "Top hits" else "${language.displayName} hits"
-        val lists = provider.searchPlaylists(query, limit = 6)
-        coroutineContext.ensureActive()
-        var failure = lists as? AppResult.Error
-        if (lists is AppResult.Success) {
-            val valid = lists.data.distinctBy { it.id }.filter { it.id.isNotBlank() }
-            val matching = valid.filter {
-                language.isAll || RecommendationLanguageFilter.normalize(it.language) == language.code
-            }.ifEmpty {
-                valid.filter { it.language.isNullOrBlank() || it.title.contains(language.displayName, true) }
-            }
-            if (matching.isNotEmpty()) {
-                val index = (matching.indexOfFirst { it.id == previousId } + 1) % matching.size
-                val id = matching[index].id
-                when (val playlist = provider.getPlaylistById(id, limit = 24)) {
-                    is AppResult.Success -> {
-                        val songs = select(playlist.data.songs, language)
-                        if (songs.isNotEmpty()) return AppResult.Success(Batch(songs, id, now()))
-                    }
-                    is AppResult.Error -> failure = playlist
+    private suspend fun loadSongs(
+        key: Key,
+        previousId: String?,
+        seeds: List<PlaylistSummary>,
+        covers: List<PlaylistSummary>,
+        searchError: AppResult.Error?
+    ): AppResult<Batch> {
+        val (language, mix) = key
+        val query = mix.query(language)
+        var failure = searchError
+        // Untagged playlists can seed the song row. Each song must still match independently.
+        if (seeds.isNotEmpty()) {
+            val index = (seeds.indexOfFirst { it.id == previousId } + 1) % seeds.size
+            val id = seeds[index].id
+            when (val playlist = provider.getPlaylistById(id, limit = 24)) {
+                is AppResult.Success -> {
+                    val songs = homeSongs(playlist.data.songs, language)
+                    if (songs.isNotEmpty()) return AppResult.Success(Batch(songs, covers, id, now()))
                 }
+                is AppResult.Error -> failure = playlist
             }
         }
-        // Avoid a second network timeout offline. Otherwise try one song search.
         failure?.let { if (it.cause is IOException) return it }
         coroutineContext.ensureActive()
-        val seed = RecommendationLanguageFilter.discoverySeedQuery(language)
+        val seed = if (mix == HomeMix.PICKS) RecommendationLanguageFilter.discoverySeedQuery(language) else query
         return when (val fallback = provider.searchSongs(seed, limit = 24)) {
             is AppResult.Error -> fallback
             is AppResult.Success -> {
-                val songs = select(fallback.data, language)
+                val songs = homeSongs(fallback.data, language)
                 if (songs.isEmpty() && failure != null) failure
-                else AppResult.Success(Batch(songs, null, now()))
+                else AppResult.Success(Batch(songs, covers, null, now()))
             }
         }
     }
 
-    private fun select(rows: List<Song>, language: LanguageOption): List<Song> =
-        RecommendationLanguageFilter.filterRecommendations(rows, language)
-            .asSequence()
-            .filter { it.id.isNotBlank() && it.title.isNotBlank() }
-            .distinctBy { it.id }
-            .take(MAX_TILES)
-            .toList()
-
     private companion object {
-        const val MAX_TILES = 12
-        const val MAX_LANGUAGES = 3
         const val FRESH_MS = 30 * 60 * 1000L
         const val MAX_AGE_MS = 2 * 60 * 60 * 1000L
     }

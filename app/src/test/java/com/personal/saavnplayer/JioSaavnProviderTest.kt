@@ -125,7 +125,24 @@ class JioSaavnProviderTest {
     }
 
     @Test
+    fun lyricsReadsOnlyTheRequestedSongAndLabelsItsExcerpt() = runTest {
+        server.enqueue(MockResponse().setBody("""{"songs":[
+            {"id":"other","more_info":{"lyrics_snippet":"unrelated"}},
+            {"id":"requested","more_info":{"lyrics_snippet":"A &amp; B<br/>C"}}
+        ]}"""))
+        val result = provider.getLyrics("requested")
+        assertEquals(AppResult.Success(LyricsResult.Excerpt("A & B\nC")), result)
+        val query = server.takeRequest().requestUrl!!
+        assertEquals("song.getDetails", query.queryParameter("__call"))
+        assertEquals("requested", query.queryParameter("pids"))
+    }
+
+    @Test
     fun lyricsReturnsUnavailableHonestly() = runTest {
+        server.enqueue(MockResponse().setBody("""{"songs":[
+            {"id":"other","more_info":{"lyrics_snippet":"unrelated"}},
+            {"id":"any_id","more_info":{"has_lyrics":"true","lyrics_snippet":null}}
+        ]}"""))
         val res = provider.getLyrics("any_id")
         assertTrue(res is AppResult.Success)
         assertTrue((res as AppResult.Success).data is LyricsResult.Unavailable)

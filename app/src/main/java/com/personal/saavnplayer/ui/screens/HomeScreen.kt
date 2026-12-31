@@ -2,395 +2,298 @@ package com.personal.saavnplayer.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.personal.saavnplayer.domain.model.LanguageOption
+import com.personal.saavnplayer.domain.model.ArtistSummary
+import com.personal.saavnplayer.domain.model.DetailTarget
 import com.personal.saavnplayer.domain.model.Song
+import com.personal.saavnplayer.ui.ArtistPicks
+import com.personal.saavnplayer.ui.HomeMix
 import com.personal.saavnplayer.ui.HomeUiState
-import com.personal.saavnplayer.ui.components.AmoledCard
 import com.personal.saavnplayer.ui.components.ArtworkImage
 import com.personal.saavnplayer.ui.components.ErrorBanner
-import com.personal.saavnplayer.ui.components.SectionDotHeader
-import com.personal.saavnplayer.ui.components.SettingsActionRow
-import com.personal.saavnplayer.ui.components.TrackListRow
 import com.personal.saavnplayer.ui.components.TrackOptionsMenu
-import com.personal.saavnplayer.ui.theme.PureBlack
-import com.personal.saavnplayer.ui.theme.HairlineDivider
-import com.personal.saavnplayer.ui.theme.MintAccent
-import com.personal.saavnplayer.ui.theme.ResumeButtonBg
-import com.personal.saavnplayer.ui.theme.ResumeButtonContent
-import com.personal.saavnplayer.ui.theme.TextPrimary
-import com.personal.saavnplayer.ui.theme.TextSecondary
+import com.personal.saavnplayer.ui.theme.*
 
-/**
- * Matches Screen 1 of the reference UI:
- * - Minimal header (mint waveform + "Music Player" + settings gear)
- * - Highlighted mint-bordered hero card with Resume button
- * - "Discover" grouped dark card (Search JioSaavn + Recommended Song Language)
- * - Horizontal language-filtered recommendations
- * - "Recently played" list
- */
 @Composable
 fun HomeScreen(
-    currentSong: Song?,
-    isPlaying: Boolean,
+    currentSongId: String?,
     recentPlays: List<Song>,
     homeState: HomeUiState,
-    selectedLanguage: LanguageOption,
+    preferredArtists: List<ArtistSummary>,
+    artistPicks: ArtistPicks,
     onOpenSettings: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenLanguagePicker: () -> Unit,
-    onOpenNowPlaying: () -> Unit,
-    onTogglePlayPause: () -> Unit,
+    onOpenArtistPicker: () -> Unit,
+    onOpenDetail: (DetailTarget) -> Unit,
+    onSelectMix: (HomeMix) -> Unit,
     onPlaySong: (Song, List<Song>) -> Unit,
     onPlayNext: (Song) -> Unit,
     onAddToQueue: (Song) -> Unit,
     onStartRadio: (Song) -> Unit,
-    onRefreshRecommendations: () -> Unit
+    onRefreshRecommendations: () -> Unit,
+    onRefreshArtist: () -> Unit
 ) {
-    val heroSong = currentSong ?: recentPlays.firstOrNull()
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 24.dp)
-    ) {
-        // Header
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 18.dp, end = 8.dp, top = 12.dp, bottom = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.GraphicEq,
-                    contentDescription = null,
-                    tint = MintAccent,
-                    modifier = Modifier.size(26.dp)
-                )
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    text = "Music Player",
-                    color = TextPrimary,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f)
-                )
-                IconButton(onClick = onOpenSettings) {
-                    Icon(
-                        imageVector = Icons.Outlined.Settings,
-                        contentDescription = "Settings",
-                        tint = TextSecondary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
-        }
-
-        // Mint-bordered Hero Card
-        item {
-            AmoledCard(
-                highlighted = true,
-                cornerRadius = 22.dp,
-                contentPadding = PaddingValues(18.dp),
-                modifier = Modifier.padding(horizontal = 16.dp)
-            ) {
-                SectionDotHeader(
-                    label = if (currentSong != null) "ON THIS DEVICE" else "READY TO PLAY"
-                )
-                Spacer(Modifier.height(14.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    ArtworkImage(
-                        url = heroSong?.bestArtwork(large = false),
-                        contentDescription = heroSong?.title,
-                        modifier = Modifier.size(74.dp),
-                        cornerRadius = 14.dp,
-                        targetSizePx = 180
-                    )
-                    Spacer(Modifier.width(16.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = heroSong?.title ?: "No track playing",
-                            color = TextPrimary,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = heroSong?.artistNames ?: "Search JioSaavn to begin",
-                            color = TextSecondary,
-                            fontSize = 14.sp,
-                            fontStyle = FontStyle.Italic,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                Spacer(Modifier.height(18.dp))
-                Button(
-                    onClick = {
-                        when {
-                            currentSong != null && isPlaying -> onOpenNowPlaying()
-                            currentSong != null -> onTogglePlayPause()
-                            heroSong != null -> onPlaySong(heroSong, recentPlays)
-                            else -> onOpenSearch()
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = ResumeButtonBg,
-                        contentColor = ResumeButtonContent
-                    )
-                ) {
-                    Icon(
-                        imageVector = when {
-                            currentSong != null && isPlaying -> Icons.Rounded.Pause
-                            else -> Icons.Rounded.PlayArrow
-                        },
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = when {
-                            currentSong != null && isPlaying -> "Now playing"
-                            heroSong != null -> "Resume"
-                            else -> "Search music"
-                        },
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-        }
-
-        // Discover Section
-        item {
-            Spacer(Modifier.height(26.dp))
-            Text(
-                text = "Discover",
-                color = TextPrimary,
-                fontSize = 19.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
-            )
-            AmoledCard(
-                highlighted = false,
-                cornerRadius = 20.dp,
-                modifier = Modifier.padding(horizontal = 16.dp)
-            ) {
-                SettingsActionRow(
-                    icon = Icons.Rounded.Search,
-                    title = "Search JioSaavn",
-                    subtitle = "Songs, albums, artists and playlists",
-                    onClick = onOpenSearch
-                )
-                HorizontalDivider(
-                    color = HairlineDivider,
-                    thickness = 1.dp,
-                    modifier = Modifier.padding(horizontal = 18.dp)
-                )
-                SettingsActionRow(
-                    icon = Icons.Rounded.Language,
-                    title = "Recommended Song Language",
-                    subtitle = selectedLanguage.displayName,
-                    onClick = onOpenLanguagePicker
-                )
-            }
-        }
-
-        // Language-filtered discovery recommendations
-        item {
-            Spacer(Modifier.height(14.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = homeState.emptyLanguageMessage ?: when {
-                        selectedLanguage.isAll -> "Recommended for you"
-                        else -> "Recommended · ${selectedLanguage.displayName}"
-                    },
-                    color = TextSecondary,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    modifier = Modifier.weight(1f)
-                )
-                if (homeState.isLoading) {
-                    CircularProgressIndicator(
-                        color = MintAccent,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(18.dp)
-                    )
-                } else if (homeState.error == null) {
-                    IconButton(onClick = onRefreshRecommendations, modifier = Modifier.size(32.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Refresh recommendations",
-                            tint = TextSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-            if (homeState.error != null) {
-                ErrorBanner(
-                    message = homeState.error,
-                    onRetry = onRefreshRecommendations,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                )
-            }
-        }
-
-        if (homeState.recommendations.isNotEmpty()) {
-            item(key = "recommendations_${selectedLanguage.code}") {
-                val songs = homeState.recommendations
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(songs, key = { it.id }) { song ->
-                        RecommendationTile(
-                            song = song,
-                            isCurrent = currentSong?.id == song.id,
-                            onPlay = { onPlaySong(song, recommendationQueue(song, songs)) },
-                            onPlayNext = { onPlayNext(song) },
-                            onAddToQueue = { onAddToQueue(song) },
-                            onStartRadio = { onStartRadio(song) }
-                        )
-                    }
-                }
-            }
-        }
-
-        // Recently played section
-        item {
-            Spacer(Modifier.height(18.dp))
-            Text(
-                text = "Recently played",
-                color = TextPrimary,
-                fontSize = 19.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)
+    val language = homeState.language
+    val artist = artistPicks.artist?.takeIf { artistPicks.language == language && it in preferredArtists }
+    val recent = remember(recentPlays) { recentPlays.distinctBy { it.id }.take(24) }
+    val shelfKey = "${language.code}-${homeState.mix.name}"
+    val label = if (language.isAll) "" else "${language.displayName} "
+    val trackTile: @Composable (Song) -> Unit = { song ->
+        CoverTile(song.title, song.artistNames, song.bestArtwork(false), currentSongId == song.id) {
+            TrackOptionsMenu(
+                onPlayNext = { onPlayNext(song) },
+                onAddToQueue = { onAddToQueue(song) },
+                onStartRadio = { onStartRadio(song) },
+                modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
+                    .size(34.dp).background(PureBlack.copy(alpha = 0.78f), CircleShape)
             )
         }
+    }
 
-        if (recentPlays.isEmpty()) {
-            item {
-                Text(
-                    text = "Tracks you play will appear here for quick access.",
-                    color = TextSecondary,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
-                )
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        item("header") {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Rounded.GraphicEq, null, tint = MintAccent, modifier = Modifier.size(26.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Music Player", color = TextPrimary, fontSize = 21.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                IconButton(onClick = onOpenSearch) { Icon(Icons.Rounded.Search, "Search", tint = TextPrimary) }
+                IconButton(onClick = onOpenSettings) { Icon(Icons.Outlined.Settings, "Settings", tint = TextPrimary) }
             }
-        } else {
-            items(recentPlays.take(10), key = { "recent_${it.id}" }) { song ->
-                TrackListRow(
-                    song = song,
-                    isCurrent = currentSong?.id == song.id,
-                    onClick = { onPlaySong(song, recentPlays) },
-                    onPlayNext = { onPlayNext(song) },
-                    onAddToQueue = { onAddToQueue(song) },
-                    onStartRadio = { onStartRadio(song) }
-                )
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                items(HomeMix.entries, key = { it.name }) { mix ->
+                    FilterChip(
+                        selected = homeState.mix == mix,
+                        onClick = { if (homeState.mix != mix) onSelectMix(mix) },
+                        label = { Text(mix.label, fontWeight = FontWeight.SemiBold) },
+                        border = null,
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = CardSurfaceElevated, labelColor = TextPrimary,
+                            selectedContainerColor = MintAccent, selectedLabelColor = MintOnAccent
+                        )
+                    )
+                }
             }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onOpenLanguagePicker, modifier = Modifier.weight(1f, fill = false)) {
+                    Icon(Icons.Rounded.Language, null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(language.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Icon(Icons.Rounded.ArrowDropDown, null, modifier = Modifier.size(18.dp))
+                }
+                TextButton(onClick = onOpenArtistPicker) {
+                    Icon(Icons.Rounded.Person, null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (preferredArtists.isEmpty()) "Choose artists" else "Edit artists")
+                }
+                Spacer(Modifier.weight(0.1f))
+                IconButton(onClick = onRefreshRecommendations, enabled = !homeState.isLoading) {
+                    if (homeState.isLoading) {
+                        CircularProgressIndicator(Modifier.size(18.dp), color = MintAccent, strokeWidth = 2.dp)
+                    } else Icon(Icons.Rounded.Refresh, "Refresh Home", tint = TextSecondary)
+                }
+            }
+        }
+        if (homeState.error != null) item("error") {
+            ErrorBanner(homeState.error, onRetry = onRefreshRecommendations,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+        }
+        if (homeState.emptyLanguageMessage != null) item("empty") {
+            HomeNotice(homeState.emptyLanguageMessage)
+        }
+        if (homeState.playlists.isNotEmpty()) item("lists-$shelfKey") {
+            CoverShelf(
+                title = if (language.isAll) "Playlists for you" else "${label}playlists",
+                entries = homeState.playlists, id = { it.id },
+                onClick = { onOpenDetail(DetailTarget.Playlist(it.id, it.title)) }
+            ) { playlist ->
+                val subtitle = when (playlist.songCount) {
+                    0 -> playlist.subtitle
+                    1 -> "1 song"
+                    else -> "${playlist.songCount} songs"
+                }
+                CoverTile(playlist.title, subtitle, playlist.artworkSmallUrl ?: playlist.artworkLargeUrl)
+            }
+        }
+        if (homeState.recommendations.isNotEmpty()) item("songs-$shelfKey") {
+            val songs = homeState.recommendations
+            CoverShelf(
+                title = if (homeState.mix == HomeMix.PICKS) "Picked for you" else homeState.mix.label,
+                entries = songs, id = { it.id },
+                onClick = { onPlaySong(it, recommendationQueue(it, songs)) },
+                tile = trackTile
+            )
+        }
+        if (artist != null) item("spotlight-${artist.id}-${language.code}") {
+            val songs = artistPicks.songs
+            val heading = "From ${artist.name}"
+            if (songs.isNotEmpty()) {
+                CoverShelf(
+                    title = heading, entries = songs, id = { it.id },
+                    onClick = { onPlaySong(it, recommendationQueue(it, songs)) },
+                    onRotate = if (preferredArtists.size > 1) onRefreshArtist else null,
+                    tile = trackTile
+                )
+            } else if (artistPicks.isLoading) {
+                HomeNotice("Finding songs by ${artist.name}…")
+            } else {
+                val message = if (artistPicks.failed) "Couldn’t load songs by ${artist.name}."
+                    else "No ${label}songs found for ${artist.name}."
+                Row(Modifier.fillMaxWidth().padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    HomeNotice(message, Modifier.weight(1f))
+                    TextButton(onClick = onRefreshArtist) {
+                        Text(if (preferredArtists.size > 1) "Next artist" else "Retry")
+                    }
+                }
+            }
+        }
+        if (preferredArtists.isNotEmpty()) item("artists") {
+            CoverShelf(
+                title = "Your artists", entries = preferredArtists, id = { it.id },
+                onClick = { onOpenDetail(DetailTarget.Artist(it.id, it.name)) }
+            ) {
+                CoverTile(it.name, it.role.ifBlank { "Artist" }, it.artworkSmallUrl)
+            }
+        }
+        if (recent.isNotEmpty()) item("recent") {
+            CoverShelf(
+                title = "Recently played", entries = recent, id = { it.id },
+                onClick = { onPlaySong(it, recommendationQueue(it, recent)) },
+                tile = trackTile
+            )
         }
     }
 }
-
-// The existing player resolves a summary on tap. Keep unrelated unresolved items
-// out of its queue so Media3 and the visible list have the same indices.
-internal fun recommendationQueue(selected: Song, songs: List<Song>): List<Song> =
-    songs.filter { it.id == selected.id || it.streamVariants.isNotEmpty() }
 
 @Composable
-private fun RecommendationTile(
-    song: Song,
-    isCurrent: Boolean,
-    onPlay: () -> Unit,
-    onPlayNext: () -> Unit,
-    onAddToQueue: () -> Unit,
-    onStartRadio: () -> Unit
+private fun HomeNotice(text: String, modifier: Modifier = Modifier) {
+    Text(text, color = TextSecondary, fontSize = 14.sp, lineHeight = 21.sp,
+        modifier = modifier.padding(horizontal = 18.dp, vertical = 12.dp))
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun <T : Any> CoverShelf(
+    title: String,
+    entries: List<T>,
+    id: (T) -> String,
+    onClick: (T) -> Unit,
+    onRotate: (() -> Unit)? = null,
+    tile: @Composable (T) -> Unit
 ) {
-    Column(
-        modifier = Modifier.width(126.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClickLabel = "Play ${song.title}", onClick = onPlay)
+    val width = (LocalConfiguration.current.screenWidthDp * 0.38f).coerceIn(126f, 174f).dp
+    var expanded by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp).heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Box {
-            ArtworkImage(
-                url = song.bestArtwork(large = false),
-                contentDescription = null,
-                modifier = Modifier.size(126.dp),
-                cornerRadius = 12.dp,
-                targetSizePx = 150
-            )
-            TrackOptionsMenu(
-                onPlayNext, onAddToQueue, onStartRadio,
-                modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
-                    .size(32.dp).background(PureBlack.copy(alpha = 0.78f), CircleShape)
-            )
+        Text(title, Modifier.weight(1f), color = TextPrimary, fontSize = 20.sp,
+            fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (onRotate != null) {
+            IconButton(onClick = onRotate) { Icon(Icons.Rounded.Refresh, "Next artist", tint = MintAccent) }
         }
-        Spacer(Modifier.height(7.dp))
-        Text(
-            song.title, color = if (isCurrent) MintAccent else TextPrimary,
-            fontSize = 14.sp, fontWeight = FontWeight.Medium,
-            maxLines = 1, overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            song.artistNames, color = TextSecondary, fontSize = 12.sp,
-            maxLines = 1, overflow = TextOverflow.Ellipsis
-        )
-        Spacer(Modifier.height(3.dp))
+        if (entries.size > 2) {
+            TextButton(onClick = { expanded = true }) {
+                Text("View all", color = TextPrimary, fontSize = 13.sp)
+                Icon(Icons.Rounded.KeyboardArrowRight, null, Modifier.size(18.dp), tint = TextPrimary)
+            }
+        }
+    }
+    LazyRow(
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        items(entries, key = id) { entry ->
+            Box(Modifier.width(width).clip(RoundedCornerShape(9.dp)).clickable { onClick(entry) }) {
+                tile(entry)
+            }
+        }
+    }
+    if (expanded) {
+        ModalBottomSheet(
+            onDismissRequest = { expanded = false }, containerColor = CardSurface,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, Modifier.weight(1f), color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                IconButton(onClick = { expanded = false }) { Icon(Icons.Rounded.Close, "Close") }
+            }
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(130.dp), modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp),
+                contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                gridItems(entries, key = id) { entry ->
+                    Box(Modifier.clip(RoundedCornerShape(9.dp)).clickable {
+                        expanded = false
+                        onClick(entry)
+                    }) {
+                        tile(entry)
+                    }
+                }
+            }
+        }
     }
 }
+
+@Composable
+private fun CoverTile(
+    title: String,
+    subtitle: String,
+    image: String?,
+    current: Boolean = false,
+    overlay: @Composable BoxScope.() -> Unit = {}
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Box {
+            ArtworkImage(image, null, Modifier.fillMaxWidth().aspectRatio(1f), cornerRadius = 9.dp, targetSizePx = 180)
+            overlay()
+        }
+        Spacer(Modifier.height(7.dp))
+        Text(title, color = if (current) MintAccent else TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(subtitle, color = TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+// Media3 resolves the tapped summary. Keep other unresolved items out of the visible queue.
+internal fun recommendationQueue(selected: Song, songs: List<Song>): List<Song> =
+    songs.filter { it.id == selected.id || it.streamVariants.isNotEmpty() }

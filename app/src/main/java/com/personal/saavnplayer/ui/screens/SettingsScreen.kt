@@ -18,6 +18,8 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Subject
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Sensors
 import androidx.compose.material.icons.rounded.Settings
@@ -45,18 +47,12 @@ import com.personal.saavnplayer.ui.theme.MintAccent
 import com.personal.saavnplayer.ui.theme.TextPrimary
 import com.personal.saavnplayer.ui.theme.TextSecondary
 
-/**
- * Matches Screen 3 of the reference UI:
- * - Mint gear icon + "Settings"
- * - Mint-bordered RECOMMENDATIONS card (Recommended Song Language + Autoplay toggle)
- * - Dark subtle-bordered PLAYBACK card (Audio quality + Shuffle toggle + Repeat)
- * - APPEARANCE card (AMOLED pure black toggle)
- * - PROVIDER & STORAGE card (transparent API status + cache/history cleanup)
- */
 @Composable
 fun SettingsScreen(
     settings: UserSettings,
     onOpenLanguagePicker: () -> Unit,
+    onOpenArtistPicker: () -> Unit,
+    onToggleLrclib: (Boolean) -> Unit,
     onToggleAutoplay: (Boolean) -> Unit,
     onOpenQualityPicker: () -> Unit,
     onToggleShuffle: (Boolean) -> Unit,
@@ -99,6 +95,14 @@ fun SettingsScreen(
                     title = "Recommended Song Language",
                     subtitle = settings.recommendedLanguage.displayName,
                     onClick = onOpenLanguagePicker
+                )
+                HorizontalDivider(color = HairlineDivider, modifier = Modifier.padding(horizontal = 18.dp))
+                SettingsActionRow(
+                    icon = Icons.Rounded.Person,
+                    title = "Preferred artists",
+                    subtitle = settings.preferredArtists.joinToString { it.name }
+                        .ifBlank { "Choose artists for Home" },
+                    onClick = onOpenArtistPicker
                 )
                 HorizontalDivider(color = HairlineDivider, modifier = Modifier.padding(horizontal = 18.dp))
                 SettingsActionRow(
@@ -155,6 +159,25 @@ fun SettingsScreen(
             Spacer(Modifier.height(16.dp))
         }
 
+        item {
+            AmoledCard(highlighted = false, cornerRadius = 22.dp) {
+                SectionDotHeader(label = "LYRICS", modifier = Modifier.padding(start = 18.dp, top = 18.dp))
+                SettingsActionRow(
+                    icon = Icons.Rounded.Subject,
+                    title = "LRCLIB lookup",
+                    onClick = { onToggleLrclib(!settings.lrclibEnabled) },
+                    trailing = { MintSwitch(checked = settings.lrclibEnabled, onCheckedChange = onToggleLrclib) }
+                )
+                Text(
+                    "JioSaavn first. If full lyrics are missing, this option sends the song title, " +
+                        "artist, album and duration to LRCLIB only while Lyrics is open.",
+                    color = TextSecondary, fontSize = 13.sp, lineHeight = 19.sp,
+                    modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 18.dp)
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+
         // APPEARANCE
         item {
             AmoledCard(highlighted = false, cornerRadius = 22.dp) {
@@ -189,7 +212,7 @@ fun SettingsScreen(
                 SettingsActionRow(
                     icon = Icons.Rounded.Info,
                     title = "Provider adapter",
-                    subtitle = "JioSaavn (Unofficial API). Lyrics & charts unavailable in source tree.",
+                    subtitle = "JioSaavn • Unofficial API. Lyrics availability varies by song.",
                     onClick = {},
                     trailing = {}
                 )

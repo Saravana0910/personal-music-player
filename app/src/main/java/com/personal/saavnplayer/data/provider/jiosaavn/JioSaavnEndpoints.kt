@@ -18,6 +18,9 @@ object JioSaavnEndpoints {
     const val CALL_SEARCH_PLAYLISTS = "search.getPlaylistResults"
 
     const val CALL_SONG_DETAILS = "songs.getDetails"
+    // The extension's song-by-id use case reads songs[].more_info.lyrics_snippet.
+    // Keep this independent of the existing playback resolver.
+    const val CALL_LYRIC_METADATA = "song.getDetails"
     const val CALL_ALBUM_DETAILS = "content.getAlbumDetails"
     const val CALL_ARTIST_DETAILS = "artist.getArtistPageDetails"
     const val CALL_ARTIST_SONGS = "artist.getArtistMoreSong"

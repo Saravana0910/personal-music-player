@@ -21,6 +21,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -309,14 +310,31 @@ class JioSaavnProvider(
     }
 
     override suspend fun getLyrics(songId: String): AppResult<LyricsResult> {
-        // The uploaded saavn-extension-main.zip directory tree has NO lyrics module/controller.
-        // We intentionally do not invent an unverified endpoint or fabricate lyrics.
-        return AppResult.Success(
-            LyricsResult.Unavailable(
-                "Lyrics are not included in the uploaded saavn-extension repository. " +
-                    "Connect a verified lyrics source later inside MusicProvider.getLyrics()."
-            )
+        if (songId.isBlank()) return AppResult.Error("No track selected.")
+        // Upstream removed its full-lyrics use case. Read only the matching metadata
+        // record, with no audio resolution, and explicitly label any excerpt.
+        val result = executeJson(
+            call = JioSaavnEndpoints.CALL_LYRIC_METADATA,
+            params = mapOf("pids" to songId)
         )
+        return when (result) {
+            is AppResult.Error -> if (result.isHttp403Or404) {
+                AppResult.Success(LyricsResult.Unavailable("Lyrics aren’t available for this track."))
+            } else AppResult.Error("Couldn’t load lyrics. Check your connection and retry.", result.cause)
+            is AppResult.Success -> {
+                val song = result.data.asObj()?.get("songs").asArr()
+                    ?.firstOrNull { it.asObj()?.get("id").asStr() == songId }.asObj()
+                val snippet = song?.get("more_info").asObj()?.get("lyrics_snippet") as? JsonPrimitive
+                val raw = snippet?.takeIf { it.isString }.asStr()
+                val excerpt = SaavnCrypto.decodeHtmlEntities(raw?.take(4096))
+                    .replace(Regex("""(?i)<br\s*/?>"""), "\n").trim()
+                if (excerpt.isNotBlank() && !excerpt.equals("null", ignoreCase = true)) {
+                    AppResult.Success(LyricsResult.Excerpt(excerpt))
+                } else {
+                    AppResult.Success(LyricsResult.Unavailable("No lyrics were supplied for this track."))
+                }
+            }
+        }
     }
 
     private suspend fun executeJson(
@@ -344,7 +362,11 @@ class JioSaavnProvider(
         }
 
         try {
-            okHttpClient.newCall(reqBuilder.build()).execute().use { response ->
+            val request = okHttpClient.newCall(reqBuilder.build())
+            if (call == JioSaavnEndpoints.CALL_LYRIC_METADATA) {
+                request.timeout().timeout(5, TimeUnit.SECONDS)
+            }
+            request.execute().use { response ->
                 val code = response.code
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {

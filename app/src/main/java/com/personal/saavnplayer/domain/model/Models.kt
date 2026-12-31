@@ -76,6 +76,7 @@ data class AlbumDetail(
     val songs: List<Song> = emptyList()
 )
 
+@Serializable
 data class ArtistSummary(
     val id: String,
     val name: String,
@@ -130,6 +131,7 @@ enum class SearchFilter(val label: String) {
 }
 
 sealed interface LyricsResult {
+    data class Excerpt(val text: String) : LyricsResult
     data class Plain(val text: String) : LyricsResult
     data class Synced(val lines: List<LyricLine>) : LyricsResult
     data class Unavailable(val reason: String) : LyricsResult
