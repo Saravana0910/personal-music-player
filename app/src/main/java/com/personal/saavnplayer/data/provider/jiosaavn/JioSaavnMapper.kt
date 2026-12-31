@@ -268,18 +268,15 @@ object JioSaavnMapper {
         )
     }
 
-    /**
-     * Parses `webradio.getSong` response where keys are numeric strings `"0"`, `"1"`, ...
-     * each containing `{ "song": { ... } }`, plus ignores `"stationid"` scalar key.
-     */
-    fun parseStationSongs(root: JsonObject): List<Song> {
-        val result = mutableListOf<Song>()
-        for ((key, value) in root.entries) {
-            if (key == "stationid") continue
-            val wrapper = value.asObj() ?: continue
-            val songObj = wrapper["song"].asObj() ?: wrapper
-            parseSong(songObj)?.let(result::add)
+    // Keep the station ID order even when a card lacks enough fields to build a Song.
+    internal data class StationCard(val id: String, val language: String?, val song: Song?)
+
+    internal fun stationCards(root: JsonObject): Sequence<StationCard> =
+        root.entries.asSequence().mapNotNull { (key, value) ->
+            if (key == "stationid") return@mapNotNull null
+            val wrapper = value.asObj() ?: return@mapNotNull null
+            val entry = wrapper["song"].asObj() ?: wrapper
+            val id = entry["id"].asStr() ?: return@mapNotNull null
+            StationCard(id, entry["language"].asStr(), parseSong(entry))
         }
-        return result
-    }
 }

@@ -24,10 +24,19 @@ In **Settings → Recommendations**, choose **Recommended Song Language** and **
 ## Playback and resume
 
 - **Settings → Playback → Preload next track** is off by default. When enabled, the existing Media3 player targets four seconds of the next queued track while playing. The player uses its own playback order, including shuffle. Pausing, Repeat One, switching the option off or reaching the last item disables the extra preload. Media3 may still buffer across a transition during normal playback. The target is approximate and can consume additional data. There is no second player, offline audio file or background download service.
-- Tapping the title or artwork in Now Playing leaves playback unchanged. Picking the active row in Queue closes the sheet. Select another row to start it. **Play all** and **Start song radio** remain explicit queue replacements.
+- Tapping the title or artwork in Now Playing leaves playback unchanged. Picking the active row in Queue closes the sheet. Select another row to start it. **Play all** replaces the queue. **Start song radio** waits for recommendations before replacing it.
 - The app saves a song ID, position and duration when the track changes, on pause, on seek, when leaving the app and approximately every 10 seconds during playback. A cold launch reads the matching Room history row and restores that one song paused. Press Play to continue. A running background session continues uninterrupted. The first position is recorded after playing with this version.
 - An abrupt process kill can lose progress since the last completed write. Completed songs reopen at the start. **Clear queue** erases the saved position. Removing listening history can also make the matching track unavailable for restoration. Offline playback and full queue restoration after process death are outside this feature.
 - Radio keeps up to 40 automatically added items. As more arrive in normal order, older radio items before the current track can drop out. Manually queued or repositioned items are protected. During shuffle or repeat, automatic additions pause at the limit to preserve order. This does not limit the length of your own playlists.
+
+## Start song radio
+
+Open a song’s menu and choose **Start song radio**. You can cancel while the app looks up similar songs on JioSaavn. This works even if automatic queue refill is off.
+
+- **Song radio** means JioSaavn returned station recommendations. Tap **Queue** to see up to 15 upcoming songs.
+- **Artist mix** means the station returned no usable matches or failed and the app found songs by the selected artist on JioSaavn. Both paths respect **Recommended Song Language** and skip duplicates and the selected song.
+- If the selected song is already playing or paused in Media3, it keeps its position and play state. A successful request replaces the rest of the queue. Selecting a different song starts it after the recommendations arrive.
+- If the lookup fails, the app leaves the queue alone. A connection error or rate limit stops the request without an artist lookup. Automatic refill uses station suggestions only.
 
 ## Memory and artwork
 
@@ -42,11 +51,11 @@ Open **Now Playing → Lyrics**. By default only JioSaavn is contacted. The app 
 ## Signed release from GitHub Actions
 
 1. Open [Build Signed Release APK](https://github.com/Saravana0910/personal-music-player/actions/workflows/build.yml).
-2. Select **Run workflow**, choose the branch containing these changes and run it. The workflow uses the repository's existing signing secrets. Only pushes to main start it automatically.
+2. Select **Run workflow**, choose **song-radio-fix** and run it. The workflow uses the repository's existing signing secrets. Only pushes to main start it automatically.
 3. Download the **personal-music-player-release** artifact from the successful run. Extract the ZIP and open the signed APK on your phone.
 4. Install over the previous copy signed with the same key to keep your settings and library. Android may ask you to allow installation from the file manager.
 
-The release workflow runs `assembleRelease`. It does not run JVM tests. On a configured Android SDK, JDK 17 and Gradle 8.9 environment the test command is `gradle :app:testDebugUnitTest`. The catalog and lyrics tests use local mock responses. Check a real device for song availability, playback, gesture navigation, memory and battery usage.
+The release workflow runs `assembleRelease`. It does not run JVM tests. On a configured Android SDK, JDK 17 and Gradle 8.9 environment the test command is `gradle :app:testDebugUnitTest`. The catalog, radio request and lyrics tests use local mock responses. SongRadioTest also covers the artist fallback, filtering, cancellation and the queue limit. Check a real device for song availability, playback, gesture navigation, memory and battery usage.
 
 ## Check the signed build on a phone
 
@@ -57,6 +66,13 @@ The release workflow runs `assembleRelease`. It does not run JVM tests. On a con
 5. Repeat the same Home → Search → Now Playing → Queue → Home sequence 10 times with the same songs. Return to the same screen, wait 30 seconds and take another reading. Compare several rounds under the same conditions with preloading off, then on. Use the same measurement on both builds. A stable plateau and persistent growth are different signals. Investigate persistent growth with a heap dump from a debuggable build before calling it a leak.
 
 See [Android memory diagnostics](https://developer.android.com/tools/dumpsys#meminfo) and [heap dumps](https://developer.android.com/studio/profile/capture-heap-dump).
+
+## Check radio on a phone
+
+1. Start a song in the middle of a playlist. Pause around one minute in, start radio and open **Queue**. The time and pause state should stay the same. The message identifies the source and count.
+2. Press Play and try again while playing. With shuffle and repeat off, **Next** should play the first recommendation. Check the language of upcoming tracks.
+3. Start radio again and tap **Cancel** or choose a different track immediately. A late response should leave the newer selection alone.
+4. With playback paused, disconnect from the network and start radio. Check for a connection message and confirm the queue and position stay intact. Reconnect and retry.
 
 ## Troubleshooting
 - **GitHub Actions fails with `UnknownHost` or missing SDK:** Re-run the workflow; ensure `sdkmanager` accepted licenses in `.github/workflows/build.yml`.

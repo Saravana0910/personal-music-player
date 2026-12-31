@@ -65,6 +65,9 @@ class PlaybackController(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val queueManager = QueueManager()
+    private val radio = SongRadio(musicProvider)
+    private val _radioNotice = MutableStateFlow<RadioNotice?>(null)
+    val radioNotice = _radioNotice.asStateFlow()
 
     private var mediaController: MediaController? = null
     private var connectJob: Job? = null
@@ -122,6 +125,10 @@ class PlaybackController(
             settingsRepository.settingsFlow.collect { settings ->
                 val previous = currentSettings
                 currentSettings = settings
+                if (previous.recommendedLanguage != settings.recommendedLanguage) {
+                    cancelRadioOnEdit()
+                    autoplayJob?.cancel()
+                }
                 if (previous.audioQuality != settings.audioQuality && mediaController == null) {
                     _state.update { it.copy(activeVariant = it.currentSong?.resolveVariant(settings.audioQuality)) }
                 }
@@ -225,6 +232,7 @@ class PlaybackController(
             // a quality change must not re-record the song or reset recovery attempts.
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED &&
                 _state.value.currentSong?.id == mediaItem.mediaId) return
+            if (_state.value.currentSong?.id != mediaItem.mediaId) cancelRadioOnEdit()
             val song = queueManager.selectIndex(idx)
             if (song != null) {
                 refreshedForSongId = null
@@ -324,6 +332,19 @@ class PlaybackController(
 
     fun cancelPendingSelection() {
         playRequest?.cancel()
+        if (_radioNotice.value?.loading == true) _radioNotice.value = null
+    }
+
+    fun dismissRadioNotice(notice: RadioNotice) {
+        if (_radioNotice.value == notice) _radioNotice.value = null
+    }
+
+    private fun cancelRadioOnEdit() {
+        if (_radioNotice.value?.loading == true) cancelPendingSelection()
+    }
+
+    private fun radioFailure(message: String) {
+        _radioNotice.value = RadioNotice("$message Queue unchanged.")
     }
 
     fun playSong(song: Song, contextQueue: List<Song> = listOf(song), startIndex: Int = 0) {
@@ -331,7 +352,11 @@ class PlaybackController(
     }
 
     fun startSongRadio(seedSong: Song) {
-        startSelection(seedSong, listOf(seedSong), 0, explicitRadio = true)
+        if (_radioNotice.value?.loading == true) return
+        val active = _state.value.takeIf { it.currentSong?.id == seedSong.id }
+        val seed = active?.currentSong ?: seedSong
+        startSelection(seed, listOf(seed), 0, positionMs = active?.positionMs ?: 0L,
+            explicitRadio = true, resumeVariant = active?.activeVariant)
     }
 
     private fun startSelection(
@@ -343,22 +368,66 @@ class PlaybackController(
         resumeVariant: StreamVariant? = null
     ) {
         restoreJob?.cancel()
-        playRequest?.cancel()
-        recoveryJob?.cancel()
+        cancelPendingSelection()
+        if (explicitRadio) {
+            autoplayJob?.cancel()
+            _radioNotice.value = RadioNotice("Starting song radio…", loading = true)
+        } else {
+            _radioNotice.value = null
+            recoveryJob?.cancel()
+        }
+        val originalId = queueManager.currentSong?.id
         playRequest = scope.launch {
-            val ensured = ensurePlayable(song) ?: return@launch
+            // Fetch first. A failed or empty station must not clear the queue or restart audio.
+            val batch = if (explicitRadio) {
+                val result = radio.load(song, currentSettings.recommendedLanguage)
+                ensureActive()
+                when (result) {
+                    is AppResult.Success -> result.data
+                    is AppResult.Error -> {
+                        radioFailure(result.message)
+                        return@launch
+                    }
+                }
+            } else null
+            val ensured = ensurePlayable(song)
             ensureActive()
+            if (ensured == null) {
+                if (explicitRadio) radioFailure("Couldn’t load the selected song.")
+                return@launch
+            }
             val selected = resumeVariant?.takeIf { it in ensured.streamVariants }
                 ?: ensured.resolveVariant(currentSettings.audioQuality)
             if (selected == null || ensured.id != song.id) {
-                _state.update { it.copy(errorMessage = "This song is unavailable.") }
+                if (explicitRadio) radioFailure("This song is unavailable.")
+                else _state.update { it.copy(errorMessage = "This song is unavailable.") }
                 return@launch
             }
-            val controller = awaitController() ?: return@launch
+            val controller = awaitController()
             ensureActive()
+            if (controller == null) {
+                if (explicitRadio) radioFailure("Couldn’t connect to the player.")
+                return@launch
+            }
+            if (batch != null) {
+                if (queueManager.currentSong?.id != originalId) {
+                    radioFailure("The track changed while loading radio.")
+                    return@launch
+                }
+                if (originalId == song.id && controller.mediaItemCount > 0 &&
+                    controller.playbackState != Player.STATE_ENDED && controller.playbackState != Player.STATE_IDLE) {
+                    startRadioInPlace(controller, ensured, batch)
+                    return@launch
+                }
+                recoveryJob?.cancel()
+            }
             // Always honor the tapped ID. A stale list must never start a different song.
             val targetIndex = selectionIndex(contextQueue, song.id, startIndex)
-            val source = if (targetIndex == null) listOf(song) else contextQueue
+            val source = when {
+                batch != null -> listOf(ensured) + batch.songs
+                targetIndex == null -> listOf(song)
+                else -> contextQueue
+            }
             val target = targetIndex ?: 0
             val playable = ArrayList<Song>(source.size)
             val mediaItems = ArrayList<MediaItem>(source.size)
@@ -375,7 +444,9 @@ class PlaybackController(
             autoplayJob = null
             refreshedForSongId = null
             activeBitrateTried = selected.bitrateKbps
-            queueManager.setQueue(playable, index)
+            val initialPosition = if (batch != null && controller.playbackState == Player.STATE_ENDED) 0L else positionMs
+            if (batch != null) queueManager.setRadio(ensured, batch.songs)
+            else queueManager.setQueue(playable, index)
             _state.update {
                 it.copy(
                     currentSong = ensured,
@@ -383,16 +454,49 @@ class PlaybackController(
                     currentIndex = index,
                     activeVariant = selected,
                     durationMs = ensured.durationSec * 1000L,
-                    positionMs = positionMs,
+                    positionMs = initialPosition,
                     isFetchingAutoplay = false,
                     errorMessage = null
                 )
             }
-            controller.setMediaItems(mediaItems, index, positionMs)
+            controller.setMediaItems(mediaItems, index, initialPosition)
             controller.prepare()
             controller.play()
             recordSelection(ensured, explicitRadio)
+            if (batch != null) _radioNotice.value = batch.notice()
         }
+    }
+
+    private fun startRadioInPlace(controller: MediaController, seed: Song, batch: RadioBatch) {
+        if (!controller.isConnected || !controller.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)) {
+            radioFailure("The player can’t update the queue right now.")
+            return
+        }
+        val index = controller.currentMediaItemIndex
+        if (index !in 0 until controller.mediaItemCount || controller.currentMediaItem?.mediaId != seed.id ||
+            queueManager.idAt(index) != seed.id) {
+            radioFailure("The player changed tracks.")
+            return
+        }
+        val items = batch.songs.map { song ->
+            val variant = song.resolveVariant(currentSettings.audioQuality)
+            if (variant == null) {
+                radioFailure("The station returned an unavailable song.")
+                return
+            }
+            song.toMediaItem(variant.url)
+        }
+        // Replace only the surrounding items. The current MediaItem, decoder, play/pause
+        // state and position stay intact. No prepare, seek or duplicate history entry.
+        queueVersion++
+        if (index + 1 == controller.mediaItemCount) controller.addMediaItems(items)
+        else controller.replaceMediaItems(index + 1, controller.mediaItemCount, items)
+        if (index > 0) controller.removeMediaItems(0, index)
+        queueManager.setRadio(seed, batch.songs)
+        _state.update {
+            it.copy(queue = queueManager.items, currentIndex = 0, isFetchingAutoplay = false)
+        }
+        _radioNotice.value = batch.notice()
     }
 
     private fun recordSelection(song: Song, explicitRadio: Boolean) {
@@ -400,10 +504,11 @@ class PlaybackController(
         // Save the chosen seek position even before the remote controller acknowledges it.
         val shown = _state.value
         saves.trySend(ResumePoint(song.id, shown.positionMs, shown.durationMs))
-        maybeTopUpAutoplay(song, explicitRadio)
+        if (!explicitRadio) maybeTopUpAutoplay(song)
     }
 
     fun addToQueue(song: Song) {
+        cancelRadioOnEdit()
         val version = queueVersion
         scope.launch {
             val ensured = ensurePlayable(song) ?: return@launch
@@ -421,6 +526,7 @@ class PlaybackController(
     }
 
     fun playNext(song: Song) {
+        cancelRadioOnEdit()
         val version = queueVersion
         scope.launch {
             val ensured = ensurePlayable(song) ?: return@launch
@@ -443,6 +549,7 @@ class PlaybackController(
     }
 
     fun removeFromQueue(index: Int) {
+        cancelRadioOnEdit()
         val previous = queueManager.currentSong
         if (!queueManager.removeAt(index)) return
         if (queueManager.size == 0) {
@@ -465,6 +572,7 @@ class PlaybackController(
     }
 
     fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        cancelRadioOnEdit()
         if (!queueManager.move(fromIndex, toIndex)) return
         mediaController?.moveMediaItem(fromIndex, toIndex)
         _state.update { it.copy(queue = queueManager.items, currentIndex = queueManager.currentIndex) }
@@ -478,7 +586,7 @@ class PlaybackController(
             startSelection(song, queueManager.items, index)
             return
         }
-        playRequest?.cancel()
+        cancelPendingSelection()
         controller.seekToDefaultPosition(index)
         controller.play()
     }
@@ -517,13 +625,14 @@ class PlaybackController(
     private fun resetPlaybackState() {
         queueVersion++
         restoreJob?.cancel()
-        playRequest?.cancel()
+        cancelPendingSelection()
         recoveryJob?.cancel()
         autoplayJob?.cancel()
         checkpointJob?.cancel()
         connectJob?.cancel()
         stopProgressLoop()
         queueManager.clear()
+        _radioNotice.value = null
         _state.value = PlaybackUiState(
             shuffleEnabled = currentSettings.shuffleEnabled,
             repeatMode = currentSettings.repeatMode
@@ -588,7 +697,7 @@ class PlaybackController(
             val next = queueManager.currentIndex + 1
             queueManager.idAt(next)?.let { skipToQueueIndex(next, it) }
         } else if (c.hasNextMediaItem()) {
-            playRequest?.cancel()
+            cancelPendingSelection()
             c.seekToNextMediaItem()
         }
     }
@@ -600,7 +709,7 @@ class PlaybackController(
         } else if (c.currentPosition > 3_500L || !c.hasPreviousMediaItem()) {
             seekTo(0L)
         } else {
-            playRequest?.cancel()
+            cancelPendingSelection()
             c.seekToPreviousMediaItem()
         }
     }
@@ -662,8 +771,9 @@ class PlaybackController(
     private val preserveRadioOrder: Boolean
         get() = currentSettings.shuffleEnabled || currentSettings.repeatMode != RepeatModeOption.OFF
 
-    private fun maybeTopUpAutoplay(seedSong: Song, explicitRadio: Boolean = false) {
-        if (!explicitRadio && !queueManager.shouldFetchMoreRecommendations(
+    private fun maybeTopUpAutoplay(seedSong: Song) {
+        if (_radioNotice.value?.loading == true) return
+        if (!queueManager.shouldFetchMoreRecommendations(
                 currentSettings.autoplayEnabled, threshold = 2, keepOrder = preserveRadioOrder
             )) return
         if (autoplayJob?.isActive == true) return
@@ -673,15 +783,12 @@ class PlaybackController(
             try {
                 val result = musicProvider.getSongRecommendations(
                     seedSongId = seedSong.id,
-                    limit = if (explicitRadio) 15 else 10,
+                    limit = 10,
                     language = currentSettings.recommendedLanguage
                 )
                 ensureActive()
-                if (version != queueVersion || (!explicitRadio && !currentSettings.autoplayEnabled)) return@launch
+                if (version != queueVersion || !currentSettings.autoplayEnabled) return@launch
                 if (result is AppResult.Success) appendSongsToPlayer(result.data)
-                else if (explicitRadio) {
-                    _state.update { it.copy(errorMessage = "Radio unavailable. Continuing current track.") }
-                }
             } finally {
                 if (queueVersion == version) _state.update { it.copy(isFetchingAutoplay = false) }
             }

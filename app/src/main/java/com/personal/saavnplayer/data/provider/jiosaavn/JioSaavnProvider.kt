@@ -17,8 +17,10 @@ import com.personal.saavnplayer.domain.model.Song
 import com.personal.saavnplayer.domain.provider.MusicProvider
 import com.personal.saavnplayer.domain.util.RecommendationLanguageFilter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -27,6 +29,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
@@ -257,41 +260,88 @@ class JioSaavnProvider(
         seedSongId: String,
         limit: Int,
         language: LanguageOption
-    ): AppResult<List<Song>> {
-        val stationResult = executeJson(
+    ): AppResult<List<Song>> = withContext(Dispatchers.Default) {
+        if (seedSongId.isBlank()) return@withContext AppResult.Error("Select a song to start radio.")
+        val count = limit.coerceIn(1, 30)
+        // Equivalent to JSON.stringify([encodeURIComponent(songId)]). OkHttp handles the
+        // outer query encoding. The uploaded source sends no language cookie on either call.
+        val encoded = URLEncoder.encode(seedSongId, "UTF-8").replace("+", "%20")
+            .replace("%21", "!").replace("%27", "'").replace("%28", "(")
+            .replace("%29", ")").replace("%7E", "~")
+        val creation = executeJson(
             call = JioSaavnEndpoints.CALL_CREATE_STATION,
             params = mapOf(
-                "entity_id" to "[\"$seedSongId\"]",
+                "entity_id" to JsonArray(listOf(JsonPrimitive(encoded))).toString(),
                 "entity_type" to "queue"
             ),
-            preferredLanguageCookie = if (language.isAll) null else language.code
+            timeoutSeconds = 8
         )
-        val stationId = when (stationResult) {
-            is AppResult.Error -> return stationResult
-            is AppResult.Success -> stationResult.data.asObj()?.get("stationid").asStr()
-        } ?: return AppResult.Error("Could not create song radio station.")
+        val stationId = when (creation) {
+            is AppResult.Error -> return@withContext radioError("create a station", creation)
+            is AppResult.Success -> creation.data.asObj()?.get("stationid").asStr()?.trim()
+        } ?: return@withContext AppResult.Error("JioSaavn didn’t return a station for this song.")
 
-        return when (
-            val songsResult = executeJson(
-                call = JioSaavnEndpoints.CALL_GET_STATION_SONGS,
-                params = mapOf(
-                    "stationid" to stationId,
-                    "k" to limit.coerceIn(1, 30).toString()
-                ),
-                preferredLanguageCookie = if (language.isAll) null else language.code
-            )
-        ) {
-            is AppResult.Error -> songsResult
-            is AppResult.Success -> {
-                val obj = songsResult.data.asObj()
-                    ?: return AppResult.Success(emptyList())
-                val rawSongs = JioSaavnMapper.parseStationSongs(obj)
-                    .filter { it.id != seedSongId && it.streamVariants.isNotEmpty() }
-                // Apply strict metadata-based language filtering so we don't blindly trust upstream.
-                val filtered = RecommendationLanguageFilter.filterRecommendations(rawSongs, language)
-                AppResult.Success(filtered)
-            }
+        ensureActive()
+        val response = executeJson(
+            call = JioSaavnEndpoints.CALL_GET_STATION_SONGS,
+            params = mapOf("stationid" to stationId, "k" to count.toString()),
+            timeoutSeconds = 8
+        )
+        val root = when (response) {
+            is AppResult.Error -> return@withContext radioError("load station songs", response)
+            is AppResult.Success -> response.data.asObj()
+        } ?: return@withContext AppResult.Error("JioSaavn sent an invalid station list.")
+
+        val target = RecommendationLanguageFilter.normalize(language.code)
+        val rows = JioSaavnMapper.stationCards(root)
+            .filter { it.id != seedSongId }
+            .filter { language.isAll || it.language.isNullOrBlank() ||
+                RecommendationLanguageFilter.normalize(it.language) == target }
+            .distinctBy { it.id }
+            .take(30)
+            .toList()
+        // Request missing metadata in one bounded batch. Keep a usable subset even
+        // when the additional detail request fails or returns unrelated IDs.
+        val incomplete = rows.filter { row ->
+            row.song?.streamVariants.isNullOrEmpty() || (!language.isAll && row.language.isNullOrBlank())
+        }.take(count)
+        val usable = RecommendationLanguageFilter.filterRecommendations(rows.mapNotNull { it.song }, language)
+            .filter { it.streamVariants.isNotEmpty() }
+        if (incomplete.isEmpty() || usable.size >= count) {
+            return@withContext AppResult.Success(usable.take(count))
         }
+        ensureActive()
+        val details = executeJson(
+            call = JioSaavnEndpoints.CALL_TRACK_METADATA,
+            params = mapOf("pids" to incomplete.joinToString(",") { it.id }),
+            timeoutSeconds = 6
+        )
+        val requested = incomplete.mapTo(HashSet()) { it.id }
+        val songs = when (details) {
+            is AppResult.Error -> return@withContext if (usable.isNotEmpty()) AppResult.Success(usable)
+                else radioError("load station track details", details)
+            is AppResult.Success -> details.data.asObj()
+                ?.let(JioSaavnMapper::parseSongsByIdMap).orEmpty()
+                .filter { it.id in requested }.associateBy { it.id }
+        }
+        val completed = rows.mapNotNull { card ->
+            val detail = songs[card.id] ?: return@mapNotNull card.song
+            val playable = card.song?.takeIf { it.streamVariants.isNotEmpty() } ?: detail
+            playable.copy(language = detail.language ?: card.language)
+        }
+        AppResult.Success(RecommendationLanguageFilter.filterRecommendations(completed, language)
+            .filter { it.streamVariants.isNotEmpty() }.take(count))
+    }
+
+    private fun radioError(stage: String, error: AppResult.Error): AppResult.Error {
+        // Avoid exposing URLs or server payloads in the UI.
+        val status = Regex("""HTTP \d{3}""").find(error.message)?.value
+        val detail = when {
+            status != null -> " ($status)"
+            error.cause is IOException -> " (connection issue)"
+            else -> ""
+        }
+        return AppResult.Error("Couldn’t $stage$detail.", error.cause, error.isHttp403Or404)
     }
 
     override suspend fun getDiscoveryRecommendations(
@@ -314,8 +364,9 @@ class JioSaavnProvider(
         // Upstream removed its full-lyrics use case. Read only the matching metadata
         // record, with no audio resolution, and explicitly label any excerpt.
         val result = executeJson(
-            call = JioSaavnEndpoints.CALL_LYRIC_METADATA,
-            params = mapOf("pids" to songId)
+            call = JioSaavnEndpoints.CALL_TRACK_METADATA,
+            params = mapOf("pids" to songId),
+            timeoutSeconds = 5
         )
         return when (result) {
             is AppResult.Error -> if (result.isHttp403Or404) {
@@ -340,14 +391,14 @@ class JioSaavnProvider(
     private suspend fun executeJson(
         call: String,
         params: Map<String, String>,
-        preferredLanguageCookie: String? = null
+        timeoutSeconds: Long? = null
     ): AppResult<JsonElement> = withContext(Dispatchers.IO) {
         val httpUrlBuilder = baseUrl.toHttpUrl().newBuilder()
             .addQueryParameter("__call", call)
             .addQueryParameter("_format", "json")
             .addQueryParameter("_marker", "0")
             .addQueryParameter("api_version", "4")
-            .addQueryParameter("ctx", "web6dot0")
+            .addQueryParameter("ctx", JioSaavnEndpoints.contextFor(call))
 
         params.forEach { (k, v) -> httpUrlBuilder.addQueryParameter(k, v) }
 
@@ -357,15 +408,13 @@ class JioSaavnProvider(
             .header("User-Agent", ua)
             .header("Accept", "application/json, text/plain, */*")
 
-        if (!preferredLanguageCookie.isNullOrBlank()) {
-            reqBuilder.header("Cookie", "L=$preferredLanguageCookie")
+        if (JioSaavnEndpoints.contextFor(call) == "android") {
+            reqBuilder.header("Content-Type", "application/json")
         }
 
         try {
             val request = okHttpClient.newCall(reqBuilder.build())
-            if (call == JioSaavnEndpoints.CALL_LYRIC_METADATA) {
-                request.timeout().timeout(5, TimeUnit.SECONDS)
-            }
+            if (timeoutSeconds != null) request.timeout().timeout(timeoutSeconds, TimeUnit.SECONDS)
             request.execute().use { response ->
                 val code = response.code
                 val body = response.body?.string().orEmpty()

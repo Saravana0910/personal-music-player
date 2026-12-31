@@ -23,7 +23,13 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,9 +39,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -115,6 +123,27 @@ private fun MusicPlayerRoot(viewModel: MainViewModel) {
     var showRepeatDialog by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var showLyricsSheet by remember { mutableStateOf(false) }
+
+    val radioHost = remember { SnackbarHostState() }
+    val radioNotice by player.radioNotice.collectAsStateWithLifecycle()
+    LaunchedEffect(radioNotice) {
+        val notice = radioNotice ?: return@LaunchedEffect
+        val action = when {
+            notice.loading -> "Cancel"
+            notice.queued -> "Queue"
+            else -> null
+        }
+        val result = radioHost.showSnackbar(
+            message = notice.message,
+            actionLabel = action,
+            duration = if (notice.loading) SnackbarDuration.Indefinite else SnackbarDuration.Long
+        )
+        if (result == SnackbarResult.ActionPerformed && player.radioNotice.value == notice) {
+            if (notice.loading) player.cancelPendingSelection()
+            if (notice.queued) showQueueSheet = true
+        }
+        player.dismissRadioNotice(notice)
+    }
 
     fun onSongTap(song: Song, songs: List<Song>) {
         if (player.state.value.currentSong?.id == song.id) {
@@ -320,6 +349,11 @@ private fun MusicPlayerRoot(viewModel: MainViewModel) {
                 onClearError = viewModel.playback::clearError
             )
         }
+        SnackbarHost(
+            hostState = radioHost,
+            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                .padding(bottom = if (showNowPlaying) 12.dp else 78.dp)
+        )
     }
 
     // Dialogs & Sheets

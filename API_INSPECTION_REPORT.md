@@ -2,7 +2,7 @@
 
 ## Verification scope
 
-The Home and lyrics changes were checked against the uploaded TypeScript source, including `endpoint.constant.ts`, the search and artist use cases, the playlist and song-by-ID use cases and their response models. The table distinguishes the Android implementation from the upstream contracts. The existing playback code and its stream handling are unchanged. These are source checks. Live catalog responses and device playback have not been verified for this branch.
+The Home, lyrics and radio changes were checked against the uploaded TypeScript source, including `endpoint.constant.ts`, the search and artist use cases, the playlist and song-by-ID use cases, both station calls, the fetch helper and their response models. The table distinguishes the Android implementation from the upstream contracts. The existing player service and stream handling are unchanged. The controller now waits for usable recommendations before changing the queue. These are source checks. Live catalog responses and device playback have not been verified for this branch.
 
 ## Endpoint-to-Feature Mapping
 
@@ -18,11 +18,26 @@ The Home and lyrics changes were checked against the uploaded TypeScript source,
 | `src/modules/artists/use-cases/get-artist-by-id` | `getArtistById(artistId)` (`artist.getArtistPageDetails`) | Artist Profile Screen | Implemented |
 | `src/modules/artists/use-cases/get-artist-songs` | `getArtistSongs(artistId, page)` (`artist.getArtistMoreSong`) | Artist songs and rotating Home picks | Implemented |
 | `src/modules/playlists/use-cases/get-playlist-by-id` | `getPlaylistById(playlistId, page, limit)` (`playlist.getDetails`) | Playlist Detail Screen | Implemented |
-| `src/modules/songs/use-cases/create-song-station` + `get-song-suggestions` | `getSongRecommendations(seedSongId, limit, language)` (`webradio.createEntityStation` + `webradio.getSong`) | Song Radio & Autoplay Queue | Implemented |
+| `src/modules/songs/use-cases/create-song-station` + `get-song-suggestions` | `getSongRecommendations(seedSongId, limit, language)` (`webradio.createEntityStation` + `webradio.getSong`) | Song radio and automatic refill | Both calls use Android context. Live availability unverified |
 | `src/common/helpers/link.helper.ts` | `SaavnCrypto.kt` (`DES/ECB/PKCS5Padding`, `150x150`/`500x500` artwork) | Stream URL extraction & quality variants | Implemented |
 | Search and playlist modules | `searchPlaylists`, `getPlaylistById`, fallback `searchSongs` | Home mixes and playlists | Derived from catalog results |
 | `src/modules/songs/models/song.model.ts` | `getLyrics` via `song.getDetails` with `pids` | JioSaavn excerpts | Only if `songs[].id` matches and `more_info.lyrics_snippet` contains text |
 | [LRCLIB API](https://lrclib.net/docs.txt) | `GET /api/get` | Optional plain or line-synchronized lyrics | Off by default |
+
+## Song radio
+
+The previous adapter forced `ctx=web6dot0` and sent a language cookie when a language was selected. The two TypeScript station use cases explicitly choose `ApiContextEnum.ANDROID`. The old UI showed the same error for every provider failure, so the exact server response on the affected phone is unknown.
+
+| Step | Request | Fields used |
+|---|---|---|
+| Create station | `webradio.createEntityStation`, `ctx=android`, `entity_type=queue`, `entity_id` as a JSON array containing one URI-encoded song ID | `stationid` |
+| Fetch suggestions | `webradio.getSong`, `ctx=android`, `stationid`, `k` | Station entries containing `song`, including `id`, `title` and `language` |
+| Complete incomplete records | At most one `song.getDetails` request with comma-separated `pids` and the default `ctx=web6dot0` | Only matching `songs[].id` records can fill missing details |
+| Optional artist mix | `artist.getArtistMoreSong` using the selected song’s primary artist ID, or `search.getResults` with the lead artist name when the ID is missing | `topSongs.songs` or search results with an exact artist credit |
+
+The two station requests follow `fetch.helper.ts` with `_format=json`, `_marker=0` and `api_version=4`. Neither sends a language cookie. The app checks song metadata locally. For a specific language, missing or mismatched language data does not qualify. The metadata request is skipped when enough complete songs are available. The artist mix is an app fallback only for an explicit request. The UI labels it separately from station results.
+
+An explicit request asks for up to 15 songs. Automatic refill asks for 10. The app drops duplicates, the seed and entries with no available playback variant. The previous queue survives an empty or failed lookup. Starting radio on the active track changes the surrounding Media3 items in place. Selecting another song, editing the queue or changing recommendation language cancels a pending radio selection.
 
 ## Home data and limits
 

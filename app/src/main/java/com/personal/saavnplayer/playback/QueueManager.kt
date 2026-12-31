@@ -43,6 +43,12 @@ class QueueManager(
         currentIndex = if (_items.isEmpty()) -1 else startIndex.coerceIn(0, _items.lastIndex)
     }
 
+    /** A successful station starts with the selected track and a bounded generated tail. */
+    internal fun setRadio(seed: Song, suggestions: List<Song>) {
+        setQueue(listOf(seed), 0)
+        appendRadio(suggestions, keepOrder = false)
+    }
+
     fun addToEnd(song: Song, deduplicate: Boolean = true): Boolean {
         if (deduplicate && _items.any { it.id == song.id }) return false
         _items.add(song)
