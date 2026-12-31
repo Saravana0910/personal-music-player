@@ -1,6 +1,7 @@
 package com.personal.saavnplayer.ui
 
 import android.app.Application
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import coil.imageLoader
@@ -22,13 +23,13 @@ import com.personal.saavnplayer.domain.model.SearchAllResults
 import com.personal.saavnplayer.domain.model.SearchFilter
 import com.personal.saavnplayer.domain.model.Song
 import com.personal.saavnplayer.domain.util.RecommendationLanguageFilter
-import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -47,13 +48,6 @@ data class SearchUiState(
     val playlists: List<PlaylistSummary> = emptyList()
 )
 
-data class HomeUiState(
-    val isLoading: Boolean = false,
-    val recommendations: List<Song> = emptyList(),
-    val error: String? = null,
-    val emptyLanguageMessage: String? = null
-)
-
 data class DetailUiState(
     val target: DetailTarget? = null,
     val isLoading: Boolean = false,
@@ -70,7 +64,6 @@ data class LyricsUiState(
     val error: String? = null
 )
 
-@OptIn(FlowPreview::class)
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as MusicApp
     private val provider = app.musicProvider
@@ -96,8 +89,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _languageOptions = MutableStateFlow(LanguageOption.DEFAULT_OPTIONS)
     val languageOptions: StateFlow<List<LanguageOption>> = _languageOptions.asStateFlow()
 
-    private val _homeState = MutableStateFlow(HomeUiState())
-    val homeState: StateFlow<HomeUiState> = _homeState.asStateFlow()
+    private val home = HomeRecommendations(provider, viewModelScope, SystemClock::elapsedRealtime) { songs ->
+        _languageOptions.update { RecommendationLanguageFilter.mergeDiscoveredLanguages(it, songs) }
+    }
+    val homeState get() = home.state
+
+    // Observe persisted preferences only while the Home screen is started. This avoids
+    // a speculative "All Languages" request before DataStore returns its first value.
+    fun observeHome(): Job = viewModelScope.launch {
+        settingsRepo.settingsFlow.map { it.recommendedLanguage }.distinctUntilChanged().collect {
+            home.show(it)
+        }
+    }
+
+    fun refreshHome() = home.show(settings.value.recommendedLanguage, refresh = true)
 
     private val _searchState = MutableStateFlow(SearchUiState())
     val searchState: StateFlow<SearchUiState> = _searchState.asStateFlow()
@@ -108,81 +113,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _lyricsState = MutableStateFlow(LyricsUiState())
     val lyricsState: StateFlow<LyricsUiState> = _lyricsState.asStateFlow()
 
-    private val searchQueryFlow = MutableStateFlow("")
     private var searchJob: Job? = null
-    private var homeJob: Job? = null
-
-    init {
-        // Refresh Home discovery recommendations whenever the preferred language changes.
-        viewModelScope.launch {
-            settingsRepo.settingsFlow
-                .map { it.recommendedLanguage }
-                .distinctUntilChanged()
-                .collect { lang ->
-                    loadHomeRecommendations(lang)
-                }
-        }
-
-        // Debounced search input (never blocks main thread).
-        viewModelScope.launch {
-            searchQueryFlow
-                .debounce(380L)
-                .distinctUntilChanged()
-                .collect { query ->
-                    if (query.trim().length >= 2) {
-                        executeSearch(query.trim(), _searchState.value.filter, saveHistory = true)
-                    } else if (query.isBlank()) {
-                        _searchState.update {
-                            it.copy(
-                                isLoading = false,
-                                error = null,
-                                allResults = SearchAllResults(),
-                                songs = emptyList(),
-                                albums = emptyList(),
-                                artists = emptyList(),
-                                playlists = emptyList()
-                            )
-                        }
-                    }
-                }
-        }
-    }
-
-    fun loadHomeRecommendations(language: LanguageOption = settings.value.recommendedLanguage) {
-        homeJob?.cancel()
-        homeJob = viewModelScope.launch {
-            _homeState.update { it.copy(isLoading = true, error = null, emptyLanguageMessage = null) }
-            when (val res = provider.getDiscoveryRecommendations(language = language, limit = 12)) {
-                is AppResult.Success -> {
-                    if (res.data.isNotEmpty()) {
-                        _languageOptions.update {
-                            RecommendationLanguageFilter.mergeDiscoveredLanguages(it, res.data)
-                        }
-                    }
-                    val emptyMsg = if (res.data.isEmpty() && !language.isAll) {
-                        "No ${language.displayName} recommendations found right now. Try manual search or switch language."
-                    } else null
-                    _homeState.update {
-                        it.copy(
-                            isLoading = false,
-                            recommendations = res.data,
-                            error = null,
-                            emptyLanguageMessage = emptyMsg
-                        )
-                    }
-                }
-                is AppResult.Error -> {
-                    _homeState.update {
-                        it.copy(isLoading = false, error = res.message)
-                    }
-                }
-            }
-        }
-    }
+    private var detailJob: Job? = null
+    private var beforePlayerAlbum: DetailUiState? = null
 
     fun onSearchQueryChanged(newQuery: String) {
+        val cleaned = newQuery.trim()
+        if (cleaned.length < 2) {
+            searchJob?.cancel()
+            _searchState.update { SearchUiState(query = newQuery, filter = it.filter) }
+            return
+        }
         _searchState.update { it.copy(query = newQuery, error = null) }
-        searchQueryFlow.value = newQuery
+        executeSearch(cleaned, _searchState.value.filter, saveHistory = true, delayed = true)
     }
 
     fun onSearchFilterChanged(filter: SearchFilter) {
@@ -196,15 +139,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun submitSearch(query: String) {
         val cleaned = query.trim()
         _searchState.update { it.copy(query = cleaned) }
-        searchQueryFlow.value = cleaned
         if (cleaned.length >= 2) {
             executeSearch(cleaned, _searchState.value.filter, saveHistory = true)
         }
     }
 
-    private fun executeSearch(query: String, filter: SearchFilter, saveHistory: Boolean) {
+    private fun executeSearch(query: String, filter: SearchFilter, saveHistory: Boolean, delayed: Boolean = false) {
         searchJob?.cancel()
+        // Submit and filter changes replace the pending debounce instead of firing twice.
         searchJob = viewModelScope.launch {
+            if (delayed) delay(380L)
             if (saveHistory) library.saveSearchQuery(query)
             _searchState.update { it.copy(isLoading = true, error = null) }
             when (filter) {
@@ -249,9 +193,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openPlayerAlbum(target: DetailTarget) {
+        beforePlayerAlbum = _detailState.value
+        openDetail(target)
+    }
+
     fun openDetail(target: DetailTarget) {
+        detailJob?.cancel()
         _detailState.value = DetailUiState(target = target, isLoading = true)
-        viewModelScope.launch {
+        detailJob = viewModelScope.launch {
             when (target) {
                 is DetailTarget.Album -> when (val res = provider.getAlbumById(target.id)) {
                     is AppResult.Success -> _detailState.update { it.copy(isLoading = false, album = res.data) }
@@ -269,8 +219,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun closeDetail() {
-        _detailState.value = DetailUiState()
+    // When a player menu opened an album above an existing detail, restore both layers.
+    fun closeDetail(returnToOrigin: Boolean = true): Boolean {
+        detailJob?.cancel()
+        val previous = beforePlayerAlbum.takeIf { returnToOrigin }
+        beforePlayerAlbum = null
+        _detailState.value = previous ?: DetailUiState()
+        if (previous?.isLoading == true) previous.target?.let(::openDetail)
+        return previous != null
     }
 
     fun loadLyricsFor(songId: String) {
@@ -304,7 +260,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearArtworkCache() {
         app.imageLoader.memoryCache?.clear()
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             runCatching { app.imageLoader.diskCache?.clear() }
         }
     }

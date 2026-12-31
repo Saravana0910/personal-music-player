@@ -4,6 +4,8 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -238,11 +240,14 @@ fun ArtworkImage(
             modifier = Modifier.size(24.dp)
         )
         if (!url.isNullOrBlank()) {
-            val request = ImageRequest.Builder(LocalContext.current)
-                .data(url)
-                .size(targetSizePx)
-                .crossfade(true)
-                .build()
+            val context = LocalContext.current
+            val request = remember(context, url, targetSizePx) {
+                ImageRequest.Builder(context)
+                    .data(url)
+                    .size(targetSizePx)
+                    .crossfade(true)
+                    .build()
+            }
             AsyncImage(
                 model = request,
                 contentDescription = contentDescription,
@@ -263,8 +268,6 @@ fun TrackListRow(
     onStartRadio: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var menuExpanded by remember { mutableStateOf(false) }
-
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -304,36 +307,47 @@ fun TrackListRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        Box {
-            IconButton(onClick = { menuExpanded = true }) {
-                Icon(
-                    imageVector = Icons.Rounded.MoreVert,
-                    contentDescription = "Track options",
-                    tint = TextSecondary,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            DropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false },
-                containerColor = CardSurfaceElevated
-            ) {
-                DropdownMenuItem(
-                    text = { Text("Play next", color = TextPrimary) },
-                    leadingIcon = { Icon(Icons.Rounded.QueuePlayNext, null, tint = MintAccent) },
-                    onClick = { menuExpanded = false; onPlayNext() }
-                )
-                DropdownMenuItem(
-                    text = { Text("Add to queue", color = TextPrimary) },
-                    leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, null, tint = MintAccent) },
-                    onClick = { menuExpanded = false; onAddToQueue() }
-                )
-                DropdownMenuItem(
-                    text = { Text("Start song radio", color = TextPrimary) },
-                    leadingIcon = { Icon(Icons.Rounded.Radio, null, tint = MintAccent) },
-                    onClick = { menuExpanded = false; onStartRadio() }
-                )
-            }
+        TrackOptionsMenu(onPlayNext, onAddToQueue, onStartRadio)
+    }
+}
+
+@Composable
+fun TrackOptionsMenu(
+    onPlayNext: () -> Unit,
+    onAddToQueue: () -> Unit,
+    onStartRadio: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    Box(modifier) {
+        IconButton(onClick = { menuExpanded = true }) {
+            Icon(
+                imageVector = Icons.Rounded.MoreVert,
+                contentDescription = "Track options",
+                tint = TextSecondary,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+            containerColor = CardSurfaceElevated
+        ) {
+            DropdownMenuItem(
+                text = { Text("Play next", color = TextPrimary) },
+                leadingIcon = { Icon(Icons.Rounded.QueuePlayNext, null, tint = MintAccent) },
+                onClick = { menuExpanded = false; onPlayNext() }
+            )
+            DropdownMenuItem(
+                text = { Text("Add to queue", color = TextPrimary) },
+                leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, null, tint = MintAccent) },
+                onClick = { menuExpanded = false; onAddToQueue() }
+            )
+            DropdownMenuItem(
+                text = { Text("Start song radio", color = TextPrimary) },
+                leadingIcon = { Icon(Icons.Rounded.Radio, null, tint = MintAccent) },
+                onClick = { menuExpanded = false; onStartRadio() }
+            )
         }
     }
 }
@@ -490,7 +504,7 @@ fun LanguagePickerDialog(
         containerColor = CardSurface,
         title = { Text("Recommended Song Language", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     "Guides recommendations, radio, and discovery without blocking manual search.",
                     color = TextSecondary,

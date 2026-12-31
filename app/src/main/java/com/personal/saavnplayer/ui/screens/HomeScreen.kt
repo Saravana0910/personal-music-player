@@ -1,6 +1,9 @@
 package com.personal.saavnplayer.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,7 +15,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Settings
@@ -32,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -39,7 +45,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.personal.saavnplayer.domain.model.LanguageOption
 import com.personal.saavnplayer.domain.model.Song
-import com.personal.saavnplayer.playback.PlaybackUiState
 import com.personal.saavnplayer.ui.HomeUiState
 import com.personal.saavnplayer.ui.components.AmoledCard
 import com.personal.saavnplayer.ui.components.ArtworkImage
@@ -47,6 +52,8 @@ import com.personal.saavnplayer.ui.components.ErrorBanner
 import com.personal.saavnplayer.ui.components.SectionDotHeader
 import com.personal.saavnplayer.ui.components.SettingsActionRow
 import com.personal.saavnplayer.ui.components.TrackListRow
+import com.personal.saavnplayer.ui.components.TrackOptionsMenu
+import com.personal.saavnplayer.ui.theme.PureBlack
 import com.personal.saavnplayer.ui.theme.HairlineDivider
 import com.personal.saavnplayer.ui.theme.MintAccent
 import com.personal.saavnplayer.ui.theme.ResumeButtonBg
@@ -59,12 +66,13 @@ import com.personal.saavnplayer.ui.theme.TextSecondary
  * - Minimal header (mint waveform + "Music Player" + settings gear)
  * - Highlighted mint-bordered hero card with Resume button
  * - "Discover" grouped dark card (Search JioSaavn + Recommended Song Language)
- * - Helper prompt / live discovery recommendations
+ * - Horizontal language-filtered recommendations
  * - "Recently played" list
  */
 @Composable
 fun HomeScreen(
-    playbackState: PlaybackUiState,
+    currentSong: Song?,
+    isPlaying: Boolean,
     recentPlays: List<Song>,
     homeState: HomeUiState,
     selectedLanguage: LanguageOption,
@@ -79,7 +87,7 @@ fun HomeScreen(
     onStartRadio: (Song) -> Unit,
     onRefreshRecommendations: () -> Unit
 ) {
-    val heroSong = playbackState.currentSong ?: recentPlays.firstOrNull()
+    val heroSong = currentSong ?: recentPlays.firstOrNull()
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -127,7 +135,7 @@ fun HomeScreen(
                 modifier = Modifier.padding(horizontal = 16.dp)
             ) {
                 SectionDotHeader(
-                    label = if (playbackState.currentSong != null) "ON THIS DEVICE" else "READY TO PLAY"
+                    label = if (currentSong != null) "ON THIS DEVICE" else "READY TO PLAY"
                 )
                 Spacer(Modifier.height(14.dp))
                 Row(
@@ -166,8 +174,8 @@ fun HomeScreen(
                 Button(
                     onClick = {
                         when {
-                            playbackState.currentSong != null && playbackState.isPlaying -> onOpenNowPlaying()
-                            playbackState.currentSong != null -> onTogglePlayPause()
+                            currentSong != null && isPlaying -> onOpenNowPlaying()
+                            currentSong != null -> onTogglePlayPause()
                             heroSong != null -> onPlaySong(heroSong, recentPlays)
                             else -> onOpenSearch()
                         }
@@ -183,7 +191,7 @@ fun HomeScreen(
                 ) {
                     Icon(
                         imageVector = when {
-                            playbackState.currentSong != null && playbackState.isPlaying -> Icons.Rounded.Pause
+                            currentSong != null && isPlaying -> Icons.Rounded.Pause
                             else -> Icons.Rounded.PlayArrow
                         },
                         contentDescription = null,
@@ -192,7 +200,7 @@ fun HomeScreen(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = when {
-                            playbackState.currentSong != null && playbackState.isPlaying -> "Now playing"
+                            currentSong != null && isPlaying -> "Now playing"
                             heroSong != null -> "Resume"
                             else -> "Search music"
                         },
@@ -238,7 +246,7 @@ fun HomeScreen(
             }
         }
 
-        // Helper caption & Language-filtered discovery recommendations
+        // Language-filtered discovery recommendations
         item {
             Spacer(Modifier.height(14.dp))
             Row(
@@ -248,11 +256,9 @@ fun HomeScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (homeState.recommendations.isEmpty()) {
-                        homeState.emptyLanguageMessage
-                            ?: "Start song radio from a catalog track to see recommendations here."
-                    } else {
-                        "Recommended (${selectedLanguage.displayName})"
+                    text = homeState.emptyLanguageMessage ?: when {
+                        selectedLanguage.isAll -> "Recommended for you"
+                        else -> "Recommended · ${selectedLanguage.displayName}"
                     },
                     color = TextSecondary,
                     fontSize = 13.sp,
@@ -265,7 +271,7 @@ fun HomeScreen(
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(18.dp)
                     )
-                } else {
+                } else if (homeState.error == null) {
                     IconButton(onClick = onRefreshRecommendations, modifier = Modifier.size(32.dp)) {
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
@@ -286,15 +292,23 @@ fun HomeScreen(
         }
 
         if (homeState.recommendations.isNotEmpty()) {
-            items(homeState.recommendations.take(6), key = { "rec_${it.id}" }) { song ->
-                TrackListRow(
-                    song = song,
-                    isCurrent = playbackState.currentSong?.id == song.id,
-                    onClick = { onPlaySong(song, homeState.recommendations) },
-                    onPlayNext = { onPlayNext(song) },
-                    onAddToQueue = { onAddToQueue(song) },
-                    onStartRadio = { onStartRadio(song) }
-                )
+            item(key = "recommendations_${selectedLanguage.code}") {
+                val songs = homeState.recommendations
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(songs, key = { it.id }) { song ->
+                        RecommendationTile(
+                            song = song,
+                            isCurrent = currentSong?.id == song.id,
+                            onPlay = { onPlaySong(song, recommendationQueue(song, songs)) },
+                            onPlayNext = { onPlayNext(song) },
+                            onAddToQueue = { onAddToQueue(song) },
+                            onStartRadio = { onStartRadio(song) }
+                        )
+                    }
+                }
             }
         }
 
@@ -323,7 +337,7 @@ fun HomeScreen(
             items(recentPlays.take(10), key = { "recent_${it.id}" }) { song ->
                 TrackListRow(
                     song = song,
-                    isCurrent = playbackState.currentSong?.id == song.id,
+                    isCurrent = currentSong?.id == song.id,
                     onClick = { onPlaySong(song, recentPlays) },
                     onPlayNext = { onPlayNext(song) },
                     onAddToQueue = { onAddToQueue(song) },
@@ -331,5 +345,52 @@ fun HomeScreen(
                 )
             }
         }
+    }
+}
+
+// The existing player resolves a summary on tap. Keep unrelated unresolved items
+// out of its queue so Media3 and the visible list have the same indices.
+internal fun recommendationQueue(selected: Song, songs: List<Song>): List<Song> =
+    songs.filter { it.id == selected.id || it.streamVariants.isNotEmpty() }
+
+@Composable
+private fun RecommendationTile(
+    song: Song,
+    isCurrent: Boolean,
+    onPlay: () -> Unit,
+    onPlayNext: () -> Unit,
+    onAddToQueue: () -> Unit,
+    onStartRadio: () -> Unit
+) {
+    Column(
+        modifier = Modifier.width(126.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClickLabel = "Play ${song.title}", onClick = onPlay)
+    ) {
+        Box {
+            ArtworkImage(
+                url = song.bestArtwork(large = false),
+                contentDescription = null,
+                modifier = Modifier.size(126.dp),
+                cornerRadius = 12.dp,
+                targetSizePx = 150
+            )
+            TrackOptionsMenu(
+                onPlayNext, onAddToQueue, onStartRadio,
+                modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
+                    .size(32.dp).background(PureBlack.copy(alpha = 0.78f), CircleShape)
+            )
+        }
+        Spacer(Modifier.height(7.dp))
+        Text(
+            song.title, color = if (isCurrent) MintAccent else TextPrimary,
+            fontSize = 14.sp, fontWeight = FontWeight.Medium,
+            maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            song.artistNames, color = TextSecondary, fontSize = 12.sp,
+            maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.height(3.dp))
     }
 }

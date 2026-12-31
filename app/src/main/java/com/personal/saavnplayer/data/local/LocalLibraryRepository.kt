@@ -2,7 +2,9 @@ package com.personal.saavnplayer.data.local
 
 import com.personal.saavnplayer.domain.model.Song
 import com.personal.saavnplayer.domain.model.StreamVariant
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -12,8 +14,10 @@ class LocalLibraryRepository(private val dao: LibraryDao) {
     private val json = Json { ignoreUnknownKeys = true }
 
     val favorites: Flow<List<Song>> = dao.observeFavorites().map { list -> list.map { it.toSong() } }
+        .flowOn(Dispatchers.Default)
     val favoriteIds: Flow<Set<String>> = dao.observeFavoriteIds().map { it.toSet() }
     val recentPlays: Flow<List<Song>> = dao.observeRecentPlays().map { list -> list.map { it.toSong() } }
+        .flowOn(Dispatchers.Default)
     val searchHistory: Flow<List<String>> = dao.observeSearchHistory().map { list -> list.map { it.query } }
 
     suspend fun toggleFavorite(song: Song, currentlyFavorite: Boolean) {

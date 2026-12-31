@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -29,10 +30,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.personal.saavnplayer.domain.model.Song
+import com.personal.saavnplayer.playback.PlaybackUiState
+import com.personal.saavnplayer.ui.BackStep
+import com.personal.saavnplayer.ui.HomeUiState
+import com.personal.saavnplayer.ui.backStep
+import com.personal.saavnplayer.ui.selectTab
 import com.personal.saavnplayer.ui.MainViewModel
 import com.personal.saavnplayer.ui.components.ActiveTrackQualityDialog
 import com.personal.saavnplayer.ui.components.LanguagePickerDialog
@@ -51,6 +61,8 @@ import com.personal.saavnplayer.ui.screens.SearchScreen
 import com.personal.saavnplayer.ui.screens.SettingsScreen
 import com.personal.saavnplayer.ui.theme.PersonalMusicTheme
 import com.personal.saavnplayer.ui.theme.PureBlack
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 class MainActivity : ComponentActivity() {
 
@@ -73,28 +85,49 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+// Neither the tabs nor the mini-player display playback position. Keep their composition
+// independent of the controller's progress ticks while Now Playing is collapsed.
+internal data class PlayerSummary(val currentSong: Song?, val isPlaying: Boolean, val isBuffering: Boolean)
+internal fun PlaybackUiState.summary() = PlayerSummary(currentSong, isPlaying, isBuffering)
+
 @Composable
 private fun MusicPlayerRoot(viewModel: MainViewModel) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
-    val playbackState by viewModel.playback.state.collectAsStateWithLifecycle()
-    val homeState by viewModel.homeState.collectAsStateWithLifecycle()
-    val searchState by viewModel.searchState.collectAsStateWithLifecycle()
+    val player = viewModel.playback
+    val playbackState by remember(player) {
+        player.state.map { it.summary() }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = player.state.value.summary())
     val detailState by viewModel.detailState.collectAsStateWithLifecycle()
-    val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
-    val favorites by viewModel.favorites.collectAsStateWithLifecycle()
-    val favoriteIds by viewModel.favoriteIds.collectAsStateWithLifecycle()
-    val recentPlays by viewModel.recentPlays.collectAsStateWithLifecycle()
-    val searchHistory by viewModel.searchHistory.collectAsStateWithLifecycle()
-    val languageOptions by viewModel.languageOptions.collectAsStateWithLifecycle()
 
-    var currentTab by remember { mutableStateOf(MainTab.HOME) }
-    var showNowPlaying by remember { mutableStateOf(false) }
+    var tabs by rememberSaveable { mutableStateOf(listOf(MainTab.HOME)) }
+    val currentTab = tabs.last()
+    val tabState = rememberSaveableStateHolder()
+    var showNowPlaying by rememberSaveable { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
     var showQualityPrefDialog by remember { mutableStateOf(false) }
     var showActiveQualityDialog by remember { mutableStateOf(false) }
     var showRepeatDialog by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var showLyricsSheet by remember { mutableStateOf(false) }
+
+    fun navigate(tab: MainTab) {
+        if (detailState.target != null) viewModel.closeDetail(returnToOrigin = false)
+        tabs = selectTab(tabs, tab)
+    }
+
+    fun goBack() {
+        when (backStep(showNowPlaying, detailState.target != null, tabs)) {
+            BackStep.PLAYER -> showNowPlaying = false
+            BackStep.DETAIL -> showNowPlaying = viewModel.closeDetail()
+            BackStep.TAB -> tabs = tabs.dropLast(1)
+            BackStep.SYSTEM -> Unit
+        }
+    }
+
+    BackHandler(
+        enabled = backStep(showNowPlaying, detailState.target != null, tabs) != BackStep.SYSTEM,
+        onBack = ::goBack
+    )
 
     // Android 13+ notification permission for media controls
     val context = LocalContext.current
@@ -118,68 +151,92 @@ private fun MusicPlayerRoot(viewModel: MainViewModel) {
                     DetailScreen(
                         state = detailState,
                         currentSongId = playbackState.currentSong?.id,
-                        onBack = viewModel::closeDetail,
+                        onBack = ::goBack,
                         onPlaySong = { song, list -> viewModel.playback.playSong(song, list) },
                         onPlayNext = viewModel.playback::playNext,
                         onAddToQueue = viewModel.playback::addToQueue,
                         onStartRadio = viewModel.playback::startSongRadio
                     )
                 } else {
-                    when (currentTab) {
-                        MainTab.HOME -> HomeScreen(
-                            playbackState = playbackState,
-                            recentPlays = recentPlays,
-                            homeState = homeState,
-                            selectedLanguage = settings.recommendedLanguage,
-                            onOpenSettings = { currentTab = MainTab.SETTINGS },
-                            onOpenSearch = { currentTab = MainTab.SEARCH },
-                            onOpenLanguagePicker = { showLanguageDialog = true },
-                            onOpenNowPlaying = { showNowPlaying = true },
-                            onTogglePlayPause = viewModel.playback::togglePlayPause,
-                            onPlaySong = { song, list -> viewModel.playback.playSong(song, list) },
-                            onPlayNext = viewModel.playback::playNext,
-                            onAddToQueue = viewModel.playback::addToQueue,
-                            onStartRadio = viewModel.playback::startSongRadio,
-                            onRefreshRecommendations = { viewModel.loadHomeRecommendations() }
-                        )
+                    tabState.SaveableStateProvider(currentTab.name) {
+                        when (currentTab) {
+                            MainTab.HOME -> {
+                                LifecycleStartEffect(viewModel) {
+                                    val observer = viewModel.observeHome()
+                                    onStopOrDispose { observer.cancel() }
+                                }
+                                val recentPlays by viewModel.recentPlays.collectAsStateWithLifecycle()
+                                val shelf by viewModel.homeState.collectAsStateWithLifecycle()
+                                val language = settings.recommendedLanguage
+                                val homeState = if (shelf.language == language) shelf
+                                    else HomeUiState(language = language, isLoading = true)
+                                HomeScreen(
+                                    currentSong = playbackState.currentSong,
+                                    isPlaying = playbackState.isPlaying,
+                                    recentPlays = recentPlays,
+                                    homeState = homeState,
+                                    selectedLanguage = settings.recommendedLanguage,
+                                    onOpenSettings = { navigate(MainTab.SETTINGS) },
+                                    onOpenSearch = { navigate(MainTab.SEARCH) },
+                                    onOpenLanguagePicker = { showLanguageDialog = true },
+                                    onOpenNowPlaying = { showNowPlaying = true },
+                                    onTogglePlayPause = viewModel.playback::togglePlayPause,
+                                    onPlaySong = { song, list -> viewModel.playback.playSong(song, list) },
+                                    onPlayNext = viewModel.playback::playNext,
+                                    onAddToQueue = viewModel.playback::addToQueue,
+                                    onStartRadio = viewModel.playback::startSongRadio,
+                                    onRefreshRecommendations = viewModel::refreshHome
+                                )
+                            }
 
-                        MainTab.SEARCH -> SearchScreen(
-                            state = searchState,
-                            recentSearches = searchHistory,
-                            currentSongId = playbackState.currentSong?.id,
-                            onQueryChange = viewModel::onSearchQueryChanged,
-                            onSubmitQuery = viewModel::submitSearch,
-                            onFilterChange = viewModel::onSearchFilterChanged,
-                            onDeleteRecent = viewModel::deleteSearchHistoryItem,
-                            onPlaySong = { song, list -> viewModel.playback.playSong(song, list) },
-                            onPlayNext = viewModel.playback::playNext,
-                            onAddToQueue = viewModel.playback::addToQueue,
-                            onStartRadio = viewModel.playback::startSongRadio,
-                            onOpenDetail = viewModel::openDetail
-                        )
+                            MainTab.SEARCH -> {
+                                val searchState by viewModel.searchState.collectAsStateWithLifecycle()
+                                val searchHistory by viewModel.searchHistory.collectAsStateWithLifecycle()
+                                SearchScreen(
+                                    state = searchState,
+                                    recentSearches = searchHistory,
+                                    currentSongId = playbackState.currentSong?.id,
+                                    onQueryChange = viewModel::onSearchQueryChanged,
+                                    onSubmitQuery = viewModel::submitSearch,
+                                    onFilterChange = viewModel::onSearchFilterChanged,
+                                    onDeleteRecent = viewModel::deleteSearchHistoryItem,
+                                    onPlaySong = { song, list -> viewModel.playback.playSong(song, list) },
+                                    onPlayNext = viewModel.playback::playNext,
+                                    onAddToQueue = viewModel.playback::addToQueue,
+                                    onStartRadio = viewModel.playback::startSongRadio,
+                                    onOpenDetail = viewModel::openDetail
+                                )
+                            }
 
-                        MainTab.LIBRARY -> LibraryScreen(
-                            favorites = favorites,
-                            recentPlays = recentPlays,
-                            currentSongId = playbackState.currentSong?.id,
-                            onPlaySong = { song, list -> viewModel.playback.playSong(song, list) },
-                            onPlayNext = viewModel.playback::playNext,
-                            onAddToQueue = viewModel.playback::addToQueue,
-                            onStartRadio = viewModel.playback::startSongRadio
-                        )
+                            MainTab.LIBRARY -> {
+                                val favorites by viewModel.favorites.collectAsStateWithLifecycle()
+                                val recentPlays by viewModel.recentPlays.collectAsStateWithLifecycle()
+                                LibraryScreen(
+                                    favorites = favorites,
+                                    recentPlays = recentPlays,
+                                    currentSongId = playbackState.currentSong?.id,
+                                    onPlaySong = { song, list -> viewModel.playback.playSong(song, list) },
+                                    onPlayNext = viewModel.playback::playNext,
+                                    onAddToQueue = viewModel.playback::addToQueue,
+                                    onStartRadio = viewModel.playback::startSongRadio
+                                )
+                            }
 
-                        MainTab.SETTINGS -> SettingsScreen(
-                            settings = settings,
-                            onOpenLanguagePicker = { showLanguageDialog = true },
-                            onToggleAutoplay = viewModel::setAutoplayEnabled,
-                            onOpenQualityPicker = { showQualityPrefDialog = true },
-                            onToggleShuffle = viewModel::setShuffleEnabled,
-                            onOpenRepeatPicker = { showRepeatDialog = true },
-                            onToggleAmoledBlack = viewModel::setAmoledPureBlack,
-                            onClearSearchHistory = viewModel::clearSearchHistory,
-                            onClearListeningHistory = viewModel::clearListeningHistory,
-                            onClearArtworkCache = viewModel::clearArtworkCache
-                        )
+                            MainTab.SETTINGS -> {
+                                SettingsScreen(
+                                    settings = settings,
+                                    onOpenLanguagePicker = { showLanguageDialog = true },
+                                    onToggleAutoplay = viewModel::setAutoplayEnabled,
+                                    onOpenQualityPicker = { showQualityPrefDialog = true },
+                                    onToggleShuffle = viewModel::setShuffleEnabled,
+                                    onOpenRepeatPicker = { showRepeatDialog = true },
+                                    onToggleAmoledBlack = viewModel::setAmoledPureBlack,
+                                    onClearSearchHistory = viewModel::clearSearchHistory,
+                                    onClearListeningHistory = viewModel::clearListeningHistory,
+                                    onClearArtworkCache = viewModel::clearArtworkCache
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -199,10 +256,7 @@ private fun MusicPlayerRoot(viewModel: MainViewModel) {
 
             MinimalBottomNavBar(
                 currentTab = currentTab,
-                onSelect = { tab ->
-                    if (detailState.target != null) viewModel.closeDetail()
-                    currentTab = tab
-                }
+                onSelect = ::navigate
             )
         }
 
@@ -212,9 +266,11 @@ private fun MusicPlayerRoot(viewModel: MainViewModel) {
             enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(),
             exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut()
         ) {
+            val fullPlayer by player.state.collectAsStateWithLifecycle()
+            val favoriteIds by viewModel.favoriteIds.collectAsStateWithLifecycle()
             NowPlayingScreen(
-                state = playbackState,
-                isFavorite = playbackState.currentSong?.id in favoriteIds,
+                state = fullPlayer,
+                isFavorite = fullPlayer.currentSong?.id in favoriteIds,
                 onDismiss = { showNowPlaying = false },
                 onTogglePlayPause = viewModel.playback::togglePlayPause,
                 onPrevious = viewModel.playback::skipPrevious,
@@ -225,14 +281,12 @@ private fun MusicPlayerRoot(viewModel: MainViewModel) {
                 onToggleFavorite = viewModel::toggleFavorite,
                 onOpenQueue = { showQueueSheet = true },
                 onOpenLyrics = {
-                    playbackState.currentSong?.id?.let(viewModel::loadLyricsFor)
+                    fullPlayer.currentSong?.id?.let(viewModel::loadLyricsFor)
                     showLyricsSheet = true
                 },
                 onOpenQualityPicker = { showActiveQualityDialog = true },
                 onStartRadio = viewModel.playback::startSongRadio,
-                onOpenDetail = { target ->
-                    viewModel.openDetail(target)
-                },
+                onOpenDetail = viewModel::openPlayerAlbum,
                 onClearError = viewModel.playback::clearError
             )
         }
@@ -240,6 +294,7 @@ private fun MusicPlayerRoot(viewModel: MainViewModel) {
 
     // Dialogs & Sheets
     if (showLanguageDialog) {
+        val languageOptions by viewModel.languageOptions.collectAsStateWithLifecycle()
         LanguagePickerDialog(
             options = languageOptions,
             selected = settings.recommendedLanguage,
@@ -263,9 +318,10 @@ private fun MusicPlayerRoot(viewModel: MainViewModel) {
     }
 
     if (showActiveQualityDialog) {
+        val qualityState by player.state.collectAsStateWithLifecycle()
         ActiveTrackQualityDialog(
-            variants = playbackState.currentSong?.streamVariants.orEmpty(),
-            active = playbackState.activeVariant,
+            variants = qualityState.currentSong?.streamVariants.orEmpty(),
+            active = qualityState.activeVariant,
             onSelect = {
                 viewModel.playback.switchActiveQuality(it)
                 showActiveQualityDialog = false
@@ -286,8 +342,9 @@ private fun MusicPlayerRoot(viewModel: MainViewModel) {
     }
 
     if (showQueueSheet) {
+        val queueState by player.state.collectAsStateWithLifecycle()
         QueueBottomSheet(
-            state = playbackState,
+            state = queueState,
             onDismiss = { showQueueSheet = false },
             onSelectIndex = viewModel.playback::skipToQueueIndex,
             onMoveItem = viewModel.playback::moveQueueItem,
@@ -297,9 +354,11 @@ private fun MusicPlayerRoot(viewModel: MainViewModel) {
     }
 
     if (showLyricsSheet) {
+        val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
+        val lyricPlayer by player.state.collectAsStateWithLifecycle()
         LyricsBottomSheet(
             lyricsState = lyricsState,
-            currentPositionMs = playbackState.positionMs,
+            currentPositionMs = lyricPlayer.positionMs,
             onDismiss = { showLyricsSheet = false }
         )
     }
