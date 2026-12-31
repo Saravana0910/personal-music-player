@@ -58,6 +58,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -241,10 +242,13 @@ fun ArtworkImage(
         )
         if (!url.isNullOrBlank()) {
             val context = LocalContext.current
-            val request = remember(context, url, targetSizePx) {
+            // Read the highest quality source, then downsample small list rows to
+            // the phone's physical pixel density rather than keeping 500px bitmaps per row.
+            val sizePx = maxOf(targetSizePx, with(LocalDensity.current) { 48.dp.roundToPx() }).coerceAtMost(500)
+            val request = remember(context, url, sizePx) {
                 ImageRequest.Builder(context)
                     .data(url)
-                    .size(targetSizePx)
+                    .size(sizePx)
                     .crossfade(true)
                     .build()
             }
@@ -276,7 +280,7 @@ fun TrackListRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         ArtworkImage(
-            url = song.bestArtwork(large = false),
+            url = song.bestArtwork(large = true),
             contentDescription = song.title,
             modifier = Modifier.size(48.dp),
             cornerRadius = 10.dp,
@@ -377,7 +381,7 @@ fun MiniPlayerBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             ArtworkImage(
-                url = song.bestArtwork(large = false),
+                url = song.bestArtwork(large = true),
                 contentDescription = song.title,
                 modifier = Modifier.size(42.dp),
                 cornerRadius = 10.dp,

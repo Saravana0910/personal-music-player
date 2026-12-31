@@ -7,16 +7,24 @@ import android.content.Intent
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.personal.saavnplayer.MainActivity
+import com.personal.saavnplayer.MusicApp
 import com.personal.saavnplayer.R
 import com.personal.saavnplayer.data.provider.jiosaavn.JioSaavnEndpoints
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -27,6 +35,8 @@ import java.util.concurrent.TimeUnit
  */
 class PlaybackService : MediaSessionService() {
 
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var preloadListener: Player.Listener? = null
     private var mediaSession: MediaSession? = null
     private var player: ExoPlayer? = null
 
@@ -49,8 +59,23 @@ class PlaybackService : MediaSessionService() {
             .setUsage(C.USAGE_MEDIA)
             .build()
 
+        // Use the same Media3 progressive extractor and OkHttp data source as before.
+        // More frequent loading checks avoid reading a full 1 MiB per audio buffer decision.
+        val sources = ProgressiveMediaSource.Factory(dataSourceFactory)
+            .setContinueLoadingCheckIntervalBytes(BufferPolicy.CHECK_INTERVAL_BYTES)
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                BufferPolicy.MIN_BUFFER_MS,
+                BufferPolicy.MAX_BUFFER_MS,
+                DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
+                DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
+            )
+            .setTargetBufferBytes(BufferPolicy.TARGET_BYTES)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
         val exoPlayer = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setMediaSourceFactory(sources)
+            .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -77,6 +102,47 @@ class PlaybackService : MediaSessionService() {
 
         player = exoPlayer
         mediaSession = session
+        observePreloadPreference(exoPlayer)
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun observePreloadPreference(exo: ExoPlayer) {
+        val enabledConfig = ExoPlayer.PreloadConfiguration(BufferPolicy.NEXT_TRACK_US)
+        var enabled = false
+        var active = false
+
+        // Media3 chooses the actual successor and defers extra work to current playback.
+        // Switching this setting never changes the playlist, playback position or player.
+        fun update(orderChanged: Boolean = false) {
+            val wanted = BufferPolicy.shouldPreload(
+                enabled, exo.isPlaying, exo.repeatMode == Player.REPEAT_MODE_ONE,
+                exo.currentMediaItemIndex, exo.nextMediaItemIndex
+            )
+            if (active && (!wanted || orderChanged)) {
+                exo.setPreloadConfiguration(ExoPlayer.PreloadConfiguration.DEFAULT)
+                active = false
+            }
+            if (wanted && !active) {
+                exo.setPreloadConfiguration(enabledConfig)
+                active = true
+            }
+        }
+
+        val listener = object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (!enabled && !active) return
+                update(events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED) ||
+                    events.contains(Player.EVENT_REPEAT_MODE_CHANGED))
+            }
+        }
+        preloadListener = listener
+        exo.addListener(listener)
+        serviceScope.launch {
+            (application as MusicApp).settingsRepository.preloadNextTrackFlow.collect {
+                enabled = it
+                update()
+            }
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
@@ -85,16 +151,21 @@ class PlaybackService : MediaSessionService() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val currentPlayer = mediaSession?.player
-        if (currentPlayer == null || !currentPlayer.playWhenReady || currentPlayer.mediaItemCount == 0) {
+        (application as MusicApp).playbackController.savePosition()
+        if (currentPlayer == null || !currentPlayer.playWhenReady || currentPlayer.mediaItemCount == 0 ||
+            currentPlayer.playbackState == Player.STATE_ENDED || currentPlayer.playbackState == Player.STATE_IDLE) {
+            // stopSelf alone leaves a service alive while its app-scoped controller is bound.
+            (application as MusicApp).playbackController.releaseInactiveSession()
             stopSelf()
         }
     }
 
     override fun onDestroy() {
-        mediaSession?.run {
-            player.release()
-            release()
-        }
+        serviceScope.cancel()
+        preloadListener?.let { player?.removeListener(it) }
+        preloadListener = null
+        player?.release()
+        mediaSession?.release()
         mediaSession = null
         player = null
         super.onDestroy()

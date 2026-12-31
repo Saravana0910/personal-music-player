@@ -166,10 +166,10 @@ class HomeRecommendationsTest {
         assertEquals(4, server.requestCount)
     }
 
-    @Test fun artistCardsRoundTripWithoutDuplicatesOrFullSizeImages() {
+    @Test fun artistCardsRoundTripWithoutDuplicatesAndKeepArtworkLinks() {
         val first = ArtistSummary("a", "Sample", "Artist", "small", "large")
         val saved = ArtistPreferences.encode(listOf(first, first, first.copy(id = "")))
-        assertEquals(listOf(first.copy(artworkLargeUrl = null)), ArtistPreferences.decode(saved))
+        assertEquals(listOf(first), ArtistPreferences.decode(saved))
         assertTrue(ArtistPreferences.decode("invalid").isEmpty())
         assertTrue(ArtistPreferences.decode(null).isEmpty())
         assertEquals(12, ArtistPreferences.cards((0..25).map { first.copy(id = it.toString()) }).size)

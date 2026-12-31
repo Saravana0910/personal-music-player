@@ -18,7 +18,7 @@ internal object ArtistPreferences {
                 name = it.name.trim().take(160),
                 role = it.role.take(80),
                 artworkSmallUrl = it.artworkSmallUrl?.takeIf { url -> url.length <= 1024 },
-                artworkLargeUrl = null
+                artworkLargeUrl = it.artworkLargeUrl?.takeIf { url -> url.length <= 1024 }
             )
         }.toList()
 

@@ -61,7 +61,7 @@ import com.personal.saavnplayer.ui.theme.TextSecondary
 fun QueueBottomSheet(
     state: PlaybackUiState,
     onDismiss: () -> Unit,
-    onSelectIndex: (Int) -> Unit,
+    onSelectIndex: (Int, String) -> Unit,
     onMoveItem: (Int, Int) -> Unit,
     onRemoveItem: (Int) -> Unit,
     onClearQueue: () -> Unit
@@ -111,11 +111,11 @@ fun QueueBottomSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onSelectIndex(index) }
+                                .clickable { onSelectIndex(index, song.id) }
                                 .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            ArtworkImage(song.bestArtwork(false), song.title, Modifier.size(42.dp), 8.dp, 120)
+                            ArtworkImage(song.bestArtwork(true), song.title, Modifier.size(42.dp), 8.dp, 120)
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(

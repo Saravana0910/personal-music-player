@@ -292,7 +292,7 @@ private fun AlbumRow(album: AlbumSummary, onClick: () -> Unit) {
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        ArtworkImage(album.artworkSmallUrl, album.title, Modifier.size(48.dp), 10.dp, 150)
+        ArtworkImage(album.artworkLargeUrl ?: album.artworkSmallUrl, album.title, Modifier.size(48.dp), 10.dp, 150)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(album.title, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -311,7 +311,7 @@ private fun ArtistRow(artist: ArtistSummary, onClick: () -> Unit) {
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        ArtworkImage(artist.artworkSmallUrl, artist.name, Modifier.size(48.dp), 24.dp, 150)
+        ArtworkImage(artist.artworkLargeUrl ?: artist.artworkSmallUrl, artist.name, Modifier.size(48.dp), 24.dp, 150)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(artist.name, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -330,7 +330,7 @@ private fun PlaylistRow(playlist: PlaylistSummary, onClick: () -> Unit) {
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        ArtworkImage(playlist.artworkSmallUrl, playlist.title, Modifier.size(48.dp), 10.dp, 150)
+        ArtworkImage(playlist.artworkLargeUrl ?: playlist.artworkSmallUrl, playlist.title, Modifier.size(48.dp), 10.dp, 150)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(playlist.title, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)

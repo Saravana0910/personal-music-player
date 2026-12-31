@@ -68,7 +68,7 @@ fun HomeScreen(
     val shelfKey = "${language.code}-${homeState.mix.name}"
     val label = if (language.isAll) "" else "${language.displayName} "
     val trackTile: @Composable (Song) -> Unit = { song ->
-        CoverTile(song.title, song.artistNames, song.bestArtwork(false), currentSongId == song.id) {
+        CoverTile(song.title, song.artistNames, song.bestArtwork(true), currentSongId == song.id) {
             TrackOptionsMenu(
                 onPlayNext = { onPlayNext(song) },
                 onAddToQueue = { onAddToQueue(song) },
@@ -150,7 +150,7 @@ fun HomeScreen(
                     1 -> "1 song"
                     else -> "${playlist.songCount} songs"
                 }
-                CoverTile(playlist.title, subtitle, playlist.artworkSmallUrl ?: playlist.artworkLargeUrl)
+                CoverTile(playlist.title, subtitle, playlist.artworkLargeUrl ?: playlist.artworkSmallUrl)
             }
         }
         if (homeState.recommendations.isNotEmpty()) item("songs-$shelfKey") {
@@ -190,7 +190,7 @@ fun HomeScreen(
                 title = "Your artists", entries = preferredArtists, id = { it.id },
                 onClick = { onOpenDetail(DetailTarget.Artist(it.id, it.name)) }
             ) {
-                CoverTile(it.name, it.role.ifBlank { "Artist" }, it.artworkSmallUrl)
+                CoverTile(it.name, it.role.ifBlank { "Artist" }, it.artworkLargeUrl ?: it.artworkSmallUrl)
             }
         }
         if (recent.isNotEmpty()) item("recent") {
@@ -284,7 +284,7 @@ private fun CoverTile(
 ) {
     Column(Modifier.fillMaxWidth()) {
         Box {
-            ArtworkImage(image, null, Modifier.fillMaxWidth().aspectRatio(1f), cornerRadius = 9.dp, targetSizePx = 180)
+            ArtworkImage(image, null, Modifier.fillMaxWidth().aspectRatio(1f), cornerRadius = 9.dp, targetSizePx = 500)
             overlay()
         }
         Spacer(Modifier.height(7.dp))

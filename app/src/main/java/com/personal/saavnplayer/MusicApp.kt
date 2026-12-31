@@ -1,6 +1,7 @@
 package com.personal.saavnplayer
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
@@ -13,6 +14,8 @@ import com.personal.saavnplayer.domain.provider.MusicProvider
 import com.personal.saavnplayer.playback.PlaybackController
 
 class MusicApp : Application(), ImageLoaderFactory {
+
+    @Volatile private var artworkCache: MemoryCache? = null
 
     lateinit var musicProvider: MusicProvider
         private set
@@ -37,15 +40,18 @@ class MusicApp : Application(), ImageLoaderFactory {
         )
     }
 
-    /**
-     * Lightweight Coil image caching: bounded RAM (18%) and 50 MB disk cache.
-     */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // Never instantiate an image loader just to clear it. Disk artwork stays available.
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) artworkCache?.clear()
+    }
+
     override fun newImageLoader(): ImageLoader {
         return ImageLoader.Builder(this)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.18)
-                    .build()
+                    .maxSizeBytes(4 * 1024 * 1024)
+                    .build().also { artworkCache = it }
             }
             .diskCache {
                 DiskCache.Builder()

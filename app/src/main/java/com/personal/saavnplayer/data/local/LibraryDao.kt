@@ -26,6 +26,9 @@ interface LibraryDao {
     @Query("SELECT * FROM recent_plays ORDER BY playedAt DESC LIMIT 50")
     fun observeRecentPlays(): Flow<List<RecentPlayEntity>>
 
+    @Query("SELECT * FROM recent_plays WHERE id = :songId LIMIT 1")
+    suspend fun recentPlayById(songId: String): RecentPlayEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertRecentPlay(entity: RecentPlayEntity)
 

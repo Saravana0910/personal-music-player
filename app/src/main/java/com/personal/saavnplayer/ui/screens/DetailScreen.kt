@@ -47,6 +47,7 @@ fun DetailScreen(
     currentSongId: String?,
     onBack: () -> Unit,
     onPlaySong: (Song, List<Song>) -> Unit,
+    onPlayAll: (List<Song>) -> Unit,
     onPlayNext: (Song) -> Unit,
     onAddToQueue: (Song) -> Unit,
     onStartRadio: (Song) -> Unit
@@ -105,7 +106,7 @@ fun DetailScreen(
                         Spacer(Modifier.height(14.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Button(
-                                onClick = { onPlaySong(songs.first(), songs) },
+                                onClick = { onPlayAll(songs) },
                                 colors = ButtonDefaults.buttonColors(containerColor = MintAccent, contentColor = MintOnAccent),
                                 shape = RoundedCornerShape(14.dp)
                             ) {

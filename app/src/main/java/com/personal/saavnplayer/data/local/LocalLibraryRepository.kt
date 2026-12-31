@@ -67,6 +67,8 @@ class LocalLibraryRepository(private val dao: LibraryDao) {
         dao.trimRecentPlays()
     }
 
+    suspend fun recentPlayById(songId: String): Song? = dao.recentPlayById(songId)?.toSong()
+
     suspend fun clearHistory() = dao.clearRecentPlays()
 
     suspend fun saveSearchQuery(query: String) {

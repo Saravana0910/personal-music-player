@@ -70,16 +70,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UserSettings())
 
     val favorites: StateFlow<List<Song>> = library.favorites
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0L), emptyList())
 
     val favoriteIds: StateFlow<Set<String>> = library.favoriteIds
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
 
     val recentPlays: StateFlow<List<Song>> = library.recentPlays
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0L), emptyList())
 
     val searchHistory: StateFlow<List<String>> = library.searchHistory
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0L), emptyList())
 
     private val _languageOptions = MutableStateFlow(LanguageOption.DEFAULT_OPTIONS)
     val languageOptions: StateFlow<List<LanguageOption>> = _languageOptions.asStateFlow()
@@ -290,6 +290,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setLrclibEnabled(enabled: Boolean) {
         viewModelScope.launch { settingsRepo.setLrclibEnabled(enabled) }
+    }
+
+    fun setPreloadNextTrack(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setPreloadNextTrack(enabled) }
     }
 
     fun setAutoplayEnabled(enabled: Boolean) {

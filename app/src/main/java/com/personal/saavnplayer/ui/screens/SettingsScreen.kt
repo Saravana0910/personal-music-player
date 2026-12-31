@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Sensors
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -54,6 +55,7 @@ fun SettingsScreen(
     onOpenArtistPicker: () -> Unit,
     onToggleLrclib: (Boolean) -> Unit,
     onToggleAutoplay: (Boolean) -> Unit,
+    onTogglePreload: (Boolean) -> Unit,
     onOpenQualityPicker: () -> Unit,
     onToggleShuffle: (Boolean) -> Unit,
     onOpenRepeatPicker: () -> Unit,
@@ -134,6 +136,19 @@ fun SettingsScreen(
                     title = "Audio quality",
                     subtitle = settings.audioQuality.label,
                     onClick = onOpenQualityPicker
+                )
+                HorizontalDivider(color = HairlineDivider, modifier = Modifier.padding(horizontal = 18.dp))
+                SettingsActionRow(
+                    icon = Icons.Rounded.SkipNext,
+                    title = "Preload next track",
+                    subtitle = "Buffer a few seconds ahead. Uses extra data and memory.",
+                    onClick = { onTogglePreload(!settings.preloadNextTrack) },
+                    trailing = {
+                        MintSwitch(
+                            checked = settings.preloadNextTrack,
+                            onCheckedChange = onTogglePreload
+                        )
+                    }
                 )
                 HorizontalDivider(color = HairlineDivider, modifier = Modifier.padding(horizontal = 18.dp))
                 SettingsActionRow(

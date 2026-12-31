@@ -185,7 +185,7 @@ fun NowPlayingScreen(
             url = song?.bestArtwork(large = true),
             contentDescription = song?.title,
             cornerRadius = 20.dp,
-            targetSizePx = 720,
+            targetSizePx = 500,
             modifier = Modifier
                 .fillMaxWidth(0.95f)
                 .aspectRatio(1f)

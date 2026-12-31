@@ -19,6 +19,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -33,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -114,6 +116,19 @@ private fun MusicPlayerRoot(viewModel: MainViewModel) {
     var showQueueSheet by remember { mutableStateOf(false) }
     var showLyricsSheet by remember { mutableStateOf(false) }
 
+    fun onSongTap(song: Song, songs: List<Song>) {
+        if (player.state.value.currentSong?.id == song.id) {
+            player.cancelPendingSelection()
+            showNowPlaying = true
+        } else {
+            player.playSong(song, songs)
+        }
+    }
+
+    LifecycleStartEffect(player) {
+        onStopOrDispose { player.savePosition() }
+    }
+
     fun navigate(tab: MainTab) {
         if (detailState.target != null) viewModel.closeDetail(returnToOrigin = false)
         tabs = selectTab(tabs, tab)
@@ -156,7 +171,8 @@ private fun MusicPlayerRoot(viewModel: MainViewModel) {
                         state = detailState,
                         currentSongId = playbackState.currentSong?.id,
                         onBack = ::goBack,
-                        onPlaySong = { song, list -> viewModel.playback.playSong(song, list) },
+                        onPlaySong = ::onSongTap,
+                        onPlayAll = { songs -> player.playSong(songs.first(), songs) },
                         onPlayNext = viewModel.playback::playNext,
                         onAddToQueue = viewModel.playback::addToQueue,
                         onStartRadio = viewModel.playback::startSongRadio
@@ -188,7 +204,7 @@ private fun MusicPlayerRoot(viewModel: MainViewModel) {
                                     onOpenLanguagePicker = { showLanguageDialog = true },
                                     onOpenArtistPicker = { showArtistPicker = true },
                                     onOpenDetail = viewModel::openDetail,
-                                    onPlaySong = { song, list -> viewModel.playback.playSong(song, list) },
+                                    onPlaySong = ::onSongTap,
                                     onPlayNext = viewModel.playback::playNext,
                                     onAddToQueue = viewModel.playback::addToQueue,
                                     onStartRadio = viewModel.playback::startSongRadio,
@@ -207,7 +223,7 @@ private fun MusicPlayerRoot(viewModel: MainViewModel) {
                                     onSubmitQuery = viewModel::submitSearch,
                                     onFilterChange = viewModel::onSearchFilterChanged,
                                     onDeleteRecent = viewModel::deleteSearchHistoryItem,
-                                    onPlaySong = { song, list -> viewModel.playback.playSong(song, list) },
+                                    onPlaySong = ::onSongTap,
                                     onPlayNext = viewModel.playback::playNext,
                                     onAddToQueue = viewModel.playback::addToQueue,
                                     onStartRadio = viewModel.playback::startSongRadio,
@@ -222,7 +238,7 @@ private fun MusicPlayerRoot(viewModel: MainViewModel) {
                                     favorites = favorites,
                                     recentPlays = recentPlays,
                                     currentSongId = playbackState.currentSong?.id,
-                                    onPlaySong = { song, list -> viewModel.playback.playSong(song, list) },
+                                    onPlaySong = ::onSongTap,
                                     onPlayNext = viewModel.playback::playNext,
                                     onAddToQueue = viewModel.playback::addToQueue,
                                     onStartRadio = viewModel.playback::startSongRadio
@@ -236,6 +252,7 @@ private fun MusicPlayerRoot(viewModel: MainViewModel) {
                                     onOpenArtistPicker = { showArtistPicker = true },
                                     onToggleLrclib = viewModel::setLrclibEnabled,
                                     onToggleAutoplay = viewModel::setAutoplayEnabled,
+                                    onTogglePreload = viewModel::setPreloadNextTrack,
                                     onOpenQualityPicker = { showQualityPrefDialog = true },
                                     onToggleShuffle = viewModel::setShuffleEnabled,
                                     onOpenRepeatPicker = { showRepeatDialog = true },
@@ -274,6 +291,14 @@ private fun MusicPlayerRoot(viewModel: MainViewModel) {
             enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(),
             exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut()
         ) {
+            // A background color doesn't stop hit testing. Put a touch target behind
+            // the player controls so taps on artwork, the title and gaps end here.
+            Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = {}) })
+            // The mini-player and notification don't use UI progress ticks.
+            LifecycleStartEffect(player) {
+                player.setProgressVisible(true)
+                onStopOrDispose { player.setProgressVisible(false) }
+            }
             val fullPlayer by player.state.collectAsStateWithLifecycle()
             val favoriteIds by viewModel.favoriteIds.collectAsStateWithLifecycle()
             NowPlayingScreen(
@@ -363,10 +388,19 @@ private fun MusicPlayerRoot(viewModel: MainViewModel) {
         QueueBottomSheet(
             state = queueState,
             onDismiss = { showQueueSheet = false },
-            onSelectIndex = viewModel.playback::skipToQueueIndex,
+            onSelectIndex = { index, id ->
+                if (player.state.value.currentIndex == index && player.state.value.currentSong?.id == id) {
+                    player.cancelPendingSelection()
+                    showQueueSheet = false
+                } else player.skipToQueueIndex(index, id)
+            },
             onMoveItem = viewModel.playback::moveQueueItem,
             onRemoveItem = viewModel.playback::removeFromQueue,
-            onClearQueue = viewModel.playback::clearQueue
+            onClearQueue = {
+                player.clearQueue()
+                showQueueSheet = false
+                showNowPlaying = false
+            }
         )
     }
 

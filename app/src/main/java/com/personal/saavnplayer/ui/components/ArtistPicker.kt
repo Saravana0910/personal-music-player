@@ -118,7 +118,7 @@ fun ArtistPicker(
                                 }.padding(vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                ArtworkImage(artist.artworkSmallUrl, null, Modifier.size(44.dp), 22.dp, 120)
+                                ArtworkImage(artist.artworkLargeUrl ?: artist.artworkSmallUrl, null, Modifier.size(44.dp), 22.dp, 120)
                                 Text(artist.name, color = if (enabled) TextPrimary else TextMuted,
                                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f).padding(horizontal = 12.dp))

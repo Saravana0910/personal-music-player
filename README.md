@@ -6,7 +6,7 @@ A lightweight, personal-use AMOLED dark + mint-accent Android music player power
 - **Language / UI:** Kotlin 2.1.0, Jetpack Compose (BOM `2024.12.01`), Material 3
 - **Playback:** AndroidX Media3 `1.5.1` (`ExoPlayer`, `MediaSessionService`, `OkHttpDataSource`)
 - **Networking / Parsing:** OkHttp `4.12.0`, Kotlinx Serialization JSON `1.7.3` (tolerant `JsonObject` parsing)
-- **Images:** Coil `2.7.0` (18% RAM cap, 50 MB disk cache, `150x150` list / `500x500` Now Playing sizes)
+- **Images:** Coil `2.7.0` (4 MiB decoded artwork cache, 50 MiB disk cache, up to 500 × 500 source artwork)
 - **Persistence:** Room `2.6.1` (favorites, listening history, search history), Preferences DataStore `1.1.1` (Recommended Song Language, autoplay, audio quality, shuffle, repeat, AMOLED pure black)
 - **SDK:** `minSdk = 26`, `compileSdk = 35`, `targetSdk = 35`, Gradle `8.9`, JDK `17`
 
@@ -19,7 +19,21 @@ A lightweight, personal-use AMOLED dark + mint-accent Android music player power
 
 In **Settings → Recommendations**, choose **Recommended Song Language** and **Preferred artists**. Search by name, tap results to add them, tap selected chips to remove them and choose **Save**. Up to 12 artists are stored on the phone. Home also has shortcuts to both settings. Search and listening history stay independent of these filters.
 
-**For you**, **Love songs**, **Melodies**, **Party** and **Chill** use real catalog searches. Tapping a playlist or an artist opens details. Tapping a song starts playback. **View all** opens a grid of the loaded entries. The refresh button cycles the playlist seed and the featured artist. To keep network usage low, Home requests songs for one selected artist per refresh. No official personalized feed or community membership is assumed.
+**For you**, **Love songs**, **Melodies**, **Party** and **Chill** use real catalog searches. Tapping a playlist or an artist opens details. Tapping a different song starts playback. Tapping the current song opens Now Playing without replacing the queue. **View all** opens a grid of the loaded entries. The refresh button cycles the playlist seed and the featured artist. To keep network usage low, Home requests songs for one selected artist per refresh. No official personalized feed or community membership is assumed.
+
+## Playback and resume
+
+- **Settings → Playback → Preload next track** is off by default. When enabled, the existing Media3 player targets four seconds of the next queued track while playing. The player uses its own playback order, including shuffle. Pausing, Repeat One, switching the option off or reaching the last item disables the extra preload. Media3 may still buffer across a transition during normal playback. The target is approximate and can consume additional data. There is no second player, offline audio file or background download service.
+- Tapping the title or artwork in Now Playing leaves playback unchanged. Picking the active row in Queue closes the sheet. Select another row to start it. **Play all** and **Start song radio** remain explicit queue replacements.
+- The app saves a song ID, position and duration when the track changes, on pause, on seek, when leaving the app and approximately every 10 seconds during playback. A cold launch reads the matching Room history row and restores that one song paused. Press Play to continue. A running background session continues uninterrupted. The first position is recorded after playing with this version.
+- An abrupt process kill can lose progress since the last completed write. Completed songs reopen at the start. **Clear queue** erases the saved position. Removing listening history can also make the matching track unavailable for restoration. Offline playback and full queue restoration after process death are outside this feature.
+- Radio keeps up to 40 automatically added items. As more arrive in normal order, older radio items before the current track can drop out. Manually queued or repositioned items are protected. During shuffle or repeat, automatic additions pause at the limit to preserve order. This does not limit the length of your own playlists.
+
+## Memory and artwork
+
+The catalog image helper offers 50, 150 and 500 pixel squares. Covers use the best available URL. Small rows use density-aware decoding. Higher-quality artwork can cost additional network data. The 4 MiB limit covers Coil's decoded cache only. Visible images, Media3, the Android runtime, graphics buffers and other allocations also use memory.
+
+The app binds to the player on demand. The seek bar timer only runs while its UI is visible and the track is playing. The audio buffer targets 20–30 seconds and 2 MiB, with loading decisions every 64 KiB for progressive audio. These are targets. Unstable networks may rebuffer sooner than with the older 50-second buffer.
 
 ## Lyrics
 
@@ -34,13 +48,15 @@ Open **Now Playing → Lyrics**. By default only JioSaavn is contacted. The app 
 
 The release workflow runs `assembleRelease`. It does not run JVM tests. On a configured Android SDK, JDK 17 and Gradle 8.9 environment the test command is `gradle :app:testDebugUnitTest`. The catalog and lyrics tests use local mock responses. Check a real device for song availability, playback, gesture navigation, memory and battery usage.
 
-## Physical Phone Performance Testing Checklist
-Run on your OnePlus device after installing the signed release (with USB/wireless ADB):
-1. **Cold RAM usage:** `adb shell am force-stop com.personal.saavnplayer && adb shell am start -n com.personal.saavnplayer/com.personal.saavnplayer.MainActivity`, wait 5s, check `adb shell dumpsys meminfo com.personal.saavnplayer`.
-2. **Active streaming RAM:** Play a track for 5 minutes across Home → Search → Library → Now Playing → Lyrics → Queue, then re-run `dumpsys meminfo` and inspect `TOTAL PSS`, `Graphics`, and `Native Heap` for leaks.
-3. **Background / Lock-screen playback:** Lock screen for 15 minutes with Bluetooth headphones connected; confirm no stutter, working pause/skip buttons, and single `MediaSessionService` notification.
-4. **Autoplay resilience:** Enable Airplane Mode near the end of the queue; verify playback finishes the buffered queue without crashing when recommendation fetching fails.
-5. **Battery usage:** Check **Settings → Battery → App usage** after a 30-minute screen-off session.
+## Check the signed build on a phone
+
+1. Play a song for a minute. Tap the title, cover and blank spaces in Now Playing. The elapsed time should continue forward. Tap the active song in Home, Search, Library and Queue. Confirm that the queue and time remain unchanged.
+2. Pause at a recognizable time, wait for the position to save, swipe away the app and reopen it. Verify the paused mini-player and time. Repeat after a cold process restart. Check that clearing the queue prevents restoration.
+3. Test preload off and on with at least two queued songs. Repeat with shuffle, Repeat One, Play next and a reordered queue. Check normal transitions, lock-screen controls and Bluetooth on both Wi-Fi and mobile data.
+4. With USB debugging and Android platform tools, run **adb shell dumpsys meminfo com.personal.saavnplayer**. Record **TOTAL PSS**, Java heap, native heap and graphics at idle, during playback, with the screen locked, and after clearing the queue.
+5. Repeat the same Home → Search → Now Playing → Queue → Home sequence 10 times with the same songs. Return to the same screen, wait 30 seconds and take another reading. Compare several rounds under the same conditions with preloading off, then on. Use the same measurement on both builds. A stable plateau and persistent growth are different signals. Investigate persistent growth with a heap dump from a debuggable build before calling it a leak.
+
+See [Android memory diagnostics](https://developer.android.com/tools/dumpsys#meminfo) and [heap dumps](https://developer.android.com/studio/profile/capture-heap-dump).
 
 ## Troubleshooting
 - **GitHub Actions fails with `UnknownHost` or missing SDK:** Re-run the workflow; ensure `sdkmanager` accepted licenses in `.github/workflows/build.yml`.
