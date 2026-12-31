@@ -8,6 +8,7 @@ import com.personal.saavnplayer.domain.model.PlaylistDetail
 import com.personal.saavnplayer.domain.model.PlaylistSummary
 import com.personal.saavnplayer.domain.model.SearchAllResults
 import com.personal.saavnplayer.domain.model.Song
+import com.personal.saavnplayer.domain.model.SongCredits
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -42,6 +43,48 @@ object JioSaavnMapper {
     fun JsonElement?.asBool(): Boolean = when (this) {
         is JsonPrimitive -> this.booleanOrNull ?: (this.contentOrNull == "true" || this.contentOrNull == "1")
         else -> false
+    }
+
+    fun parseCredits(root: JsonObject, songId: String): SongCredits? {
+        val record = root["songs"].asArr()?.firstOrNull { it.asObj()?.get("id").asStr() == songId }
+            .asObj() ?: return null
+        val more = record["more_info"].asObj()
+        val map = more?.get("artistMap").asObj()
+        fun clean(value: JsonElement?): String? = value.asStr()?.let {
+            SaavnCrypto.decodeHtmlEntities(it.take(512)).trim().takeIf(String::isNotBlank)
+        }
+        val roles = linkedMapOf<String, LinkedHashSet<String>>()
+        fun add(role: String, name: String) {
+            roles.getOrPut(role) { linkedSetOf() }.add(name)
+        }
+        for (field in listOf("artists", "primary_artists", "featured_artists")) {
+            for (entry in map?.get(field).asArr().orEmpty().take(64)) {
+                val credit = entry.asObj() ?: continue
+                val name = clean(credit["name"]) ?: continue
+                val role = clean(credit["role"])?.lowercase()?.take(40)
+                val title = when (role) {
+                    "lyricist", "lyricists", "lyrics" -> "Lyrics"
+                    "composer", "composers" -> "Composer"
+                    "singer", "singers", "vocalist" -> "Vocals"
+                    "music", "music director" -> "Music"
+                    "writer", "songwriter", "author" -> "Written by"
+                    null, "artist", "primary_artists", "primary artist" ->
+                        if (field == "featured_artists") "Featured" else continue
+                    else -> role.replace('_', ' ').replaceFirstChar { it.uppercase() }
+                }
+                add(title, name)
+            }
+        }
+        if ("Music" !in roles && "Composer" !in roles) {
+            clean(more?.get("music"))?.let { add("Music", it) }
+        }
+        return SongCredits(
+            peopleByRole = roles.mapValues { it.value.joinToString(", ") },
+            album = clean(more?.get("album")),
+            release = clean(more?.get("release_date")) ?: clean(record["year"]),
+            label = clean(more?.get("label")),
+            copyright = clean(more?.get("copyright_text"))
+        )
     }
 
     fun parseSong(obj: JsonObject): Song? {

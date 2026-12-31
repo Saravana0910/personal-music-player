@@ -2,7 +2,7 @@
 
 ## Verification scope
 
-The Home, lyrics and radio changes were checked against the uploaded TypeScript source, including `endpoint.constant.ts`, the search and artist use cases, the playlist and song-by-ID use cases, both station calls, the fetch helper and their response models. The table distinguishes the Android implementation from the upstream contracts. The existing player service and stream handling are unchanged. The controller now waits for usable recommendations before changing the queue. These are source checks. Live catalog responses and device playback have not been verified for this branch.
+The Home, lyrics and radio changes were checked against the uploaded TypeScript source, including `endpoint.constant.ts`, the search and artist use cases, the playlist and song-by-ID use cases, both station calls, the fetch helper and their response models. The table distinguishes the Android implementation from the upstream contracts. The service observes Media3 sample sizes, timestamps and playback errors. The controller waits for usable recommendations before changing the queue. These are source checks. Live catalog responses and device playback have not been verified for this branch.
 
 ## Endpoint-to-Feature Mapping
 
@@ -23,6 +23,14 @@ The Home, lyrics and radio changes were checked against the uploaded TypeScript 
 | Search and playlist modules | `searchPlaylists`, `getPlaylistById`, fallback `searchSongs` | Home mixes and playlists | Derived from catalog results |
 | `src/modules/songs/models/song.model.ts` | `getLyrics` via `song.getDetails` with `pids` | JioSaavn excerpts | Only if `songs[].id` matches and `more_info.lyrics_snippet` contains text |
 | [LRCLIB API](https://lrclib.net/docs.txt) | `GET /api/get` | Optional plain or line-synchronized lyrics | Off by default |
+
+## Song credits and audio information
+
+The info sheet reuses the existing singular `song.getDetails` call with `pids` and matches `songs[].id`. The uploaded `song.model.ts` and `artist-map.model.ts` supply the catalog contract. The parser reads `more_info.artistMap` entries by name and role across `artists`, `primary_artists` and `featured_artists`. It also uses `music`, `album`, `label`, `release_date`, `copyright_text` and the song year when present. Each name is listed once per role. A primary artist with no writing credit is never inferred to be an author.
+
+The requested quality is a catalog selection. Media3 provides format information for the selected audio track. A separate local observation totals compressed audio sample sizes and divides their bit count by the elapsed presentation time. The interval ends at the start of the last sample, so its bytes are excluded. The reading is an estimate for a short segment. Network speed, container bytes, artwork and other requests are excluded. No diagnostic requests go to a separate service.
+
+Playback failures are classified at the service where the original HTTP status is available. The player offers a same-position retry on connection loss. Only an explicit HTTP 404 can trigger one quality reduction. A metadata refresh cannot change tiers.
 
 ## Song radio
 

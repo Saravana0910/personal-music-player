@@ -55,6 +55,15 @@ data class Song(
     }
 }
 
+/** Optional catalog credits. A performer is not automatically a songwriter. */
+data class SongCredits(
+    val peopleByRole: Map<String, String>,
+    val album: String?,
+    val release: String?,
+    val label: String?,
+    val copyright: String?
+)
+
 data class AlbumSummary(
     val id: String,
     val title: String,

@@ -35,6 +35,7 @@ import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import java.io.IOException
 
 data class PlaybackUiState(
@@ -49,7 +50,9 @@ data class PlaybackUiState(
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatModeOption = RepeatModeOption.OFF,
     val isFetchingAutoplay: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val canRetry: Boolean = false,
+    val streamInfo: StreamInfo? = null
 )
 
 /**
@@ -85,7 +88,10 @@ class PlaybackController(
 
     // Track per-song recovery attempts to avoid infinite retry loops.
     private var refreshedForSongId: String? = null
-    private var activeBitrateTried: Int? = null
+    private var triedLowerQuality = false
+    private var streamId: String? = null
+    private var streamUrl: String? = null
+    private var latestInfo: StreamInfo? = null
 
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
@@ -172,8 +178,8 @@ class PlaybackController(
                 if (controller.mediaItemCount > 0) syncStateFromPlayer(controller)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                _state.update { it.copy(errorMessage = "Could not connect to playback service: ${e.message}") }
+            } catch (_: Exception) {
+                _state.update { it.copy(errorMessage = "Couldn’t connect to the player. Please try again.") }
             }
         }
     }
@@ -217,7 +223,7 @@ class PlaybackController(
                         it.copy(
                             durationMs = c.duration.coerceAtLeast(0L),
                             positionMs = c.currentPosition.coerceAtLeast(0L),
-                            errorMessage = null
+                            errorMessage = null, canRetry = false
                         )
                     }
                 }
@@ -235,14 +241,18 @@ class PlaybackController(
             if (_state.value.currentSong?.id != mediaItem.mediaId) cancelRadioOnEdit()
             val song = queueManager.selectIndex(idx)
             if (song != null) {
+                recoveryJob?.cancel()
                 refreshedForSongId = null
-                val variant = song.resolveVariant(currentSettings.audioQuality)
-                activeBitrateTried = variant?.bitrateKbps
+                triedLowerQuality = false
+                val live = currentStreamVariant(song)
+                val variant = live ?: song.resolveVariant(currentSettings.audioQuality)
                 _state.update {
                     it.copy(
                         currentSong = song,
                         currentIndex = idx,
                         activeVariant = variant,
+                        streamInfo = if (live != null) latestInfo else null,
+                        canRetry = false,
                         positionMs = controller.currentPosition.coerceAtLeast(0L),
                         durationMs = (song.durationSec * 1000L).coerceAtLeast(controller.duration.coerceAtLeast(0L)),
                         errorMessage = null
@@ -251,83 +261,112 @@ class PlaybackController(
                 recordSelection(song, explicitRadio = false)
             }
         }
+    }
 
-        override fun onPlayerError(error: PlaybackException) {
-            val song = queueManager.currentSong
-            val controller = mediaController
-            if (song == null || controller == null) {
-                _state.update { it.copy(errorMessage = "Playback failed: ${error.localizedMessage ?: "Unknown error"}") }
-                return
-            }
-            val savedPos = controller.currentPosition.coerceAtLeast(0L)
+    private fun currentStreamVariant(song: Song): StreamVariant? =
+        if (song.id == streamId) song.streamVariants.firstOrNull { it.url == streamUrl } else null
+
+    // Both the service listener and the controller run on the main thread. They may
+    // learn about a transition in either order, so match both the track and its URI.
+    internal fun updateStream(id: String?, url: String?, info: StreamInfo?) {
+        streamId = id
+        streamUrl = url
+        latestInfo = info
+        if (id == null) {
             recoveryJob?.cancel()
-            recoveryJob = scope.launch { recoverFromStreamError(song, savedPos, error) }
+            _state.update { it.copy(streamInfo = null) }
+            return
+        }
+        val song = _state.value.currentSong ?: return
+        val variant = currentStreamVariant(song) ?: return
+        _state.update { it.copy(activeVariant = variant, streamInfo = info) }
+    }
+
+    internal fun onStreamFailed(source: Player, error: PlaybackException, failure: PlaybackFailure) {
+        val item = source.currentMediaItem ?: return
+        val savedPosition = source.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = source.playWhenReady
+        recoveryJob?.cancel()
+        recoveryJob = scope.launch {
+            // Leave Media3's error dispatch before touching the queue. A manual
+            // retry, new selection or service shutdown invalidates a pending fix.
+            yield()
+            val controller = mediaController ?: return@launch
+            val song = queueManager.currentSong ?: return@launch
+            fun stillCurrent() = controller === mediaController && controller.isConnected &&
+                source.playerError === error && source.currentMediaItem == item &&
+                queueManager.currentSong?.id == item.mediaId && song.id == item.mediaId
+            if (!stillCurrent()) return@launch
+
+            fun stopForRetry(problem: PlaybackFailure) {
+                _state.update {
+                    it.copy(isPlaying = false, isBuffering = false, positionMs = savedPosition,
+                        errorMessage = problem.message, canRetry = true)
+                }
+                saves.trySend(ResumePoint(song.id, savedPosition, _state.value.durationMs))
+            }
+            if (failure != PlaybackFailure.MISSING && failure != PlaybackFailure.EXPIRED) {
+                stopForRetry(failure)
+                return@launch
+            }
+
+            val current = song.streamVariants.firstOrNull { it.url == item.localConfiguration?.uri?.toString() }
+                ?: _state.value.activeVariant
+            fun replace(nextSong: Song, variant: StreamVariant) {
+                val index = source.currentMediaItemIndex
+                if (index !in 0 until source.mediaItemCount || !stillCurrent()) return
+                queueManager.replaceSong(nextSong)
+                _state.update {
+                    it.copy(currentSong = nextSong, queue = queueManager.items, activeVariant = variant,
+                        streamInfo = null, canRetry = false, positionMs = savedPosition, errorMessage = null)
+                }
+                source.replaceMediaItem(index, nextSong.toMediaItem(variant.url))
+                source.seekTo(index, savedPosition)
+                source.prepare()
+                if (wasPlaying) source.play()
+            }
+
+            // A real HTTP 404 permits one step down. No downgrade for an outage,
+            // timeout, HTTP 403, rate limit, service error or codec failure.
+            if (failure.allowLowerQuality(triedLowerQuality) && current != null) {
+                val lower = song.lowerQualityFallback(current.bitrateKbps)
+                if (lower != null) {
+                    triedLowerQuality = true
+                    replace(song, lower)
+                    return@launch
+                }
+            }
+            if (refreshedForSongId != song.id) {
+                refreshedForSongId = song.id
+                val fresh = musicProvider.getSongById(song.id)
+                ensureActive()
+                if (!stillCurrent()) return@launch
+                if (fresh is AppResult.Success && fresh.data.id == song.id) {
+                    // Refresh only the current tier. A missing entry in a partial
+                    // metadata response is not proof of a lower-quality stream.
+                    val variant = fresh.data.streamVariants.firstOrNull { it.bitrateKbps == current?.bitrateKbps }
+                    if (variant != null && variant.url != current?.url) {
+                        replace(fresh.data, variant)
+                        return@launch
+                    }
+                } else if (fresh is AppResult.Error && fresh.cause is IOException) {
+                    stopForRetry(PlaybackFailure.NETWORK)
+                    return@launch
+                }
+            }
+            stopForRetry(failure)
         }
     }
 
-    private suspend fun recoverFromStreamError(song: Song, resumePosMs: Long, error: PlaybackException) {
+    fun retryPlayback() {
+        val saved = _state.value
         val controller = mediaController ?: return
-        val currentBitrate = activeBitrateTried ?: _state.value.activeVariant?.bitrateKbps ?: 320
-        val lower = song.lowerQualityFallback(currentBitrate)
-
-        // Step 1: Step down bitrate variant if a derived higher-tier URL (e.g. 320kbps) returns 404/403.
-        if (lower != null) {
-            activeBitrateTried = lower.bitrateKbps
-            val idx = controller.currentMediaItemIndex
-            if (idx in 0 until controller.mediaItemCount) {
-                controller.replaceMediaItem(idx, song.toMediaItem(lower.url))
-                controller.seekTo(idx, resumePosMs)
-                controller.prepare()
-                controller.play()
-                _state.update {
-                    it.copy(
-                        activeVariant = lower,
-                        errorMessage = "Switched to ${lower.qualityLabel} (higher tier unavailable)."
-                    )
-                }
-                return
-            }
-        }
-
-        // Step 2: Re-fetch track metadata once to recover from an expired/rotated URL.
-        if (refreshedForSongId != song.id) {
-            refreshedForSongId = song.id
-            when (val fresh = musicProvider.getSongById(song.id)) {
-                is AppResult.Success -> {
-                    if (controller !== mediaController || queueManager.currentSong?.id != song.id) return
-                    val refreshed = fresh.data
-                    val variant = refreshed.resolveVariant(currentSettings.audioQuality)
-                    if (variant != null) {
-                        queueManager.replaceSong(refreshed)
-                        activeBitrateTried = variant.bitrateKbps
-                        val idx = controller.currentMediaItemIndex
-                        if (idx in 0 until controller.mediaItemCount) {
-                            controller.replaceMediaItem(idx, refreshed.toMediaItem(variant.url))
-                            controller.seekTo(idx, resumePosMs)
-                            controller.prepare()
-                            controller.play()
-                            _state.update {
-                                it.copy(
-                                    currentSong = refreshed,
-                                    queue = queueManager.items,
-                                    activeVariant = variant,
-                                    errorMessage = null
-                                )
-                            }
-                            return
-                        }
-                    }
-                }
-                is AppResult.Error -> Unit
-            }
-        }
-
-        _state.update {
-            it.copy(
-                isBuffering = false,
-                errorMessage = "Cannot play \"${song.title}\": ${error.errorCodeName}. Track may be unavailable."
-            )
-        }
+        if (!saved.canRetry || controller.currentMediaItem?.mediaId != saved.currentSong?.id) return
+        recoveryJob?.cancel()
+        clearError()
+        controller.seekTo(saved.positionMs.coerceAtLeast(0L))
+        controller.prepare()
+        controller.play()
     }
 
     fun cancelPendingSelection() {
@@ -443,7 +482,7 @@ class PlaybackController(
             autoplayJob?.cancel()
             autoplayJob = null
             refreshedForSongId = null
-            activeBitrateTried = selected.bitrateKbps
+            triedLowerQuality = false
             val initialPosition = if (batch != null && controller.playbackState == Player.STATE_ENDED) 0L else positionMs
             if (batch != null) queueManager.setRadio(ensured, batch.songs)
             else queueManager.setQueue(playable, index)
@@ -453,6 +492,7 @@ class PlaybackController(
                     queue = playable,
                     currentIndex = index,
                     activeVariant = selected,
+                    streamInfo = null, canRetry = false,
                     durationMs = ensured.durationSec * 1000L,
                     positionMs = initialPosition,
                     isFetchingAutoplay = false,
@@ -588,6 +628,7 @@ class PlaybackController(
         }
         cancelPendingSelection()
         controller.seekToDefaultPosition(index)
+        if (controller.playbackState == Player.STATE_IDLE) controller.prepare()
         controller.play()
     }
 
@@ -632,6 +673,9 @@ class PlaybackController(
         connectJob?.cancel()
         stopProgressLoop()
         queueManager.clear()
+        streamId = null
+        streamUrl = null
+        latestInfo = null
         _radioNotice.value = null
         _state.value = PlaybackUiState(
             shuffleEnabled = currentSettings.shuffleEnabled,
@@ -674,6 +718,10 @@ class PlaybackController(
             }
             return
         }
+        if (_state.value.canRetry && c.playbackState == Player.STATE_IDLE) {
+            retryPlayback()
+            return
+        }
         if (c.isPlaying || (c.playWhenReady && c.playbackState == Player.STATE_BUFFERING)) {
             c.pause()
             savePosition()
@@ -699,6 +747,7 @@ class PlaybackController(
         } else if (c.hasNextMediaItem()) {
             cancelPendingSelection()
             c.seekToNextMediaItem()
+            if (c.playbackState == Player.STATE_IDLE) c.prepare()
         }
     }
 
@@ -711,6 +760,7 @@ class PlaybackController(
         } else {
             cancelPendingSelection()
             c.seekToPreviousMediaItem()
+            if (c.playbackState == Player.STATE_IDLE) c.prepare()
         }
     }
 
@@ -743,19 +793,21 @@ class PlaybackController(
         }
         val idx = controller.currentMediaItemIndex
         val pos = controller.currentPosition.coerceAtLeast(0L)
-        val wasPlaying = controller.isPlaying
-        activeBitrateTried = variant.bitrateKbps
+        val wasPlaying = controller.playWhenReady
+        recoveryJob?.cancel()
+        refreshedForSongId = null
+        triedLowerQuality = false
         if (idx in 0 until controller.mediaItemCount) {
             controller.replaceMediaItem(idx, song.toMediaItem(variant.url))
             controller.seekTo(idx, pos)
             controller.prepare()
             if (wasPlaying) controller.play()
-            _state.update { it.copy(activeVariant = variant, errorMessage = null) }
+            _state.update { it.copy(activeVariant = variant, streamInfo = null, canRetry = false, errorMessage = null) }
         }
     }
 
     fun clearError() {
-        _state.update { it.copy(errorMessage = null) }
+        _state.update { it.copy(errorMessage = null, canRetry = false) }
     }
 
     private fun applyPlayerModes(shuffle: Boolean, repeat: RepeatModeOption) {
@@ -813,7 +865,9 @@ class PlaybackController(
         return when (val fetched = musicProvider.getSongById(song.id)) {
             is AppResult.Success -> fetched.data
             is AppResult.Error -> {
-                _state.update { it.copy(errorMessage = fetched.message) }
+                val message = if (fetched.cause is IOException) "Check your connection and try again."
+                    else "Couldn’t load this song. Please try again."
+                _state.update { it.copy(errorMessage = message) }
                 null
             }
         }

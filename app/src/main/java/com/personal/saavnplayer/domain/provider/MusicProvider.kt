@@ -11,6 +11,7 @@ import com.personal.saavnplayer.domain.model.PlaylistDetail
 import com.personal.saavnplayer.domain.model.PlaylistSummary
 import com.personal.saavnplayer.domain.model.SearchAllResults
 import com.personal.saavnplayer.domain.model.Song
+import com.personal.saavnplayer.domain.model.SongCredits
 
 /**
  * Provider abstraction isolating UI, local library, and Media3 playback
@@ -26,6 +27,7 @@ interface MusicProvider {
     suspend fun searchPlaylists(query: String, page: Int = 1, limit: Int = 20): AppResult<List<PlaylistSummary>>
 
     suspend fun getSongById(songId: String): AppResult<Song>
+    suspend fun getSongCredits(songId: String): AppResult<SongCredits>
     suspend fun getAlbumById(albumId: String): AppResult<AlbumDetail>
     suspend fun getArtistById(artistId: String): AppResult<ArtistDetail>
     suspend fun getArtistSongs(artistId: String, page: Int = 1): AppResult<List<Song>>

@@ -11,7 +11,7 @@ A lightweight, personal-use AMOLED dark + mint-accent Android music player power
 - **SDK:** `minSdk = 26`, `compileSdk = 35`, `targetSdk = 35`, Gradle `8.9`, JDK `17`
 
 ## Feature Status
-- **Implemented:** AMOLED Home/Now Playing/Settings/Search/Library/Detail UI, Media3 background playback & lock-screen/Bluetooth controls, notification permission request (Android 13+), queue management (play next, add, reorder, remove, clear), autoplay radio refill with dedup & non-blocking failure handling, stream bitrate fallback (`320 → 160 → 96 → 48 → 12 kbps`) + one-shot URL refresh, Recommended Song Language preference (DataStore, live Home refresh, metadata-based filtering, manual search unrestricted), Room Favorites/History/Recent Searches, unit tests (JVM + MockWebServer), GitHub Actions APK build workflow.
+- **Implemented:** AMOLED Home/Now Playing/Settings/Search/Library/Detail UI, Media3 background playback & lock-screen/Bluetooth controls, notification permission request (Android 13+), queue management (play next, add, reorder, remove, clear), autoplay radio refill with dedup & non-blocking failure handling, one-step quality fallback for HTTP 404, same-quality link refresh, playback retry and song credits with stream diagnostics, Recommended Song Language preference (DataStore, live Home refresh, metadata-based filtering, manual search unrestricted), Room Favorites/History/Recent Searches, unit tests (JVM + MockWebServer), GitHub Actions APK build workflow.
 - Home shows playlist covers, mood filters, song recommendations, selected artist profiles, one rotating artist song row and recent plays. The mini-player stays above navigation while a track is loaded.
 - JioSaavn supplies an excerpt on some tracks. Optional LRCLIB lookups can supply synchronized or plain lyrics. Availability varies by recording.
 
@@ -28,6 +28,25 @@ In **Settings → Recommendations**, choose **Recommended Song Language** and **
 - The app saves a song ID, position and duration when the track changes, on pause, on seek, when leaving the app and approximately every 10 seconds during playback. A cold launch reads the matching Room history row and restores that one song paused. Press Play to continue. A running background session continues uninterrupted. The first position is recorded after playing with this version.
 - An abrupt process kill can lose progress since the last completed write. Completed songs reopen at the start. **Clear queue** erases the saved position. Removing listening history can also make the matching track unavailable for restoration. Offline playback and full queue restoration after process death are outside this feature.
 - Radio keeps up to 40 automatically added items. As more arrive in normal order, older radio items before the current track can drop out. Manually queued or repositioned items are protected. During shuffle or repeat, automatic additions pause at the limit to preserve order. This does not limit the length of your own playlists.
+
+## Song and stream information
+
+Open **Now Playing → ⋮ → Song & stream info**. The title, artist and available playback details appear immediately. The sheet requests album information, credited writers, composers, vocalists, label and release details from JioSaavn on demand. The last successful credit lookup is held in memory. A missing writer credit stays blank and a network error leaves the existing information visible.
+
+| Reading | Meaning |
+|---|---|
+| Requested quality | The quality selected for the current item. The badge uses this label even before the stream opens. |
+| Measured bitrate | Approximate compressed audio rate over one continuous window of about eight seconds. Buffering can supply that window before eight seconds of playback have elapsed. This is a sample, and the rest of a variable-rate track can differ. |
+| Reported average and peak | Values from the selected Media3 format when present. Unknown values are never filled with the quality label. |
+| Codec, audio type, container, sample rate and channels | Input format information supplied by Media3. This describes the stream before phone or Bluetooth output processing. |
+
+Media3 passes each sample through normally. The monitor uses encoded sample lengths and audio timestamps, without copying payloads, downloading a second stream or timing network transfers. A seek during an incomplete window starts the window over. The reading may be unavailable for short clips, multiple audio tracks or missing timestamps. At most three readings stay in memory so preloading another stream cannot replace the displayed reading.
+
+## Connection loss
+
+If playback runs out of buffered audio after a disconnect, reconnect and press **Retry** or **Play**. Both keep the current quality and saved position. Timeouts, service overload, unknown errors and network failures skip quality fallback. A confirmed HTTP 404 can cause one automatic step down. A fresh link, when available, must match the current quality. The app waits for your retry after a connection error.
+
+The **Lyrics**, **Quality** and **Queue** actions stay at the bottom of Now Playing with a minimum touch height of 56 dp. The artwork fits the space above the controls. Short screens allow the middle area to scroll.
 
 ## Start song radio
 
@@ -51,7 +70,7 @@ Open **Now Playing → Lyrics**. By default only JioSaavn is contacted. The app 
 ## Signed release from GitHub Actions
 
 1. Open [Build Signed Release APK](https://github.com/Saravana0910/personal-music-player/actions/workflows/build.yml).
-2. Select **Run workflow**, choose **song-radio-fix** and run it. The workflow uses the repository's existing signing secrets. Only pushes to main start it automatically.
+2. Select **Run workflow**, choose **stream-info-network-fix** and run it. The workflow uses the repository's existing signing secrets. Only pushes to main start it automatically.
 3. Download the **personal-music-player-release** artifact from the successful run. Extract the ZIP and open the signed APK on your phone.
 4. Install over the previous copy signed with the same key to keep your settings and library. Android may ask you to allow installation from the file manager.
 
@@ -66,6 +85,13 @@ The release workflow runs `assembleRelease`. It does not run JVM tests. On a con
 5. Repeat the same Home → Search → Now Playing → Queue → Home sequence 10 times with the same songs. Return to the same screen, wait 30 seconds and take another reading. Compare several rounds under the same conditions with preloading off, then on. Use the same measurement on both builds. A stable plateau and persistent growth are different signals. Investigate persistent growth with a heap dump from a debuggable build before calling it a leak.
 
 See [Android memory diagnostics](https://developer.android.com/tools/dumpsys#meminfo) and [heap dumps](https://developer.android.com/studio/profile/capture-heap-dump).
+
+## Check stream information and recovery on a phone
+
+1. Open the info sheet while playing. Check the requested quality, sample rate, channels and measured bitrate after eight seconds of audio have loaded. A sample can differ from the selected tier.
+2. Change quality, skip a track and test again with preloading enabled. Check the displayed song, credits and measurements after each transition.
+3. Turn off both Wi-Fi and mobile data during playback. Wait for the buffer to run out. Confirm that the original quality stays selected and **Lyrics** remains accessible. Reconnect and tap **Retry**. Check that the same song continues at the interruption point.
+4. Check the footer in portrait and landscape with a larger system font and a visible error. Try opening and closing Lyrics, Queue and the info sheet.
 
 ## Check radio on a phone
 

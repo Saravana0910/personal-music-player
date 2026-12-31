@@ -23,6 +23,7 @@ import com.personal.saavnplayer.domain.model.RepeatModeOption
 import com.personal.saavnplayer.domain.model.SearchAllResults
 import com.personal.saavnplayer.domain.model.SearchFilter
 import com.personal.saavnplayer.domain.model.Song
+import com.personal.saavnplayer.domain.model.SongCredits
 import com.personal.saavnplayer.domain.util.RecommendationLanguageFilter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -250,6 +251,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _detailState.value = previous ?: DetailUiState()
         if (previous?.isLoading == true) previous.target?.let(::openDetail)
         return previous != null
+    }
+
+    // Hold only the most recent successful lookup. Opening the info sheet is
+    // the only reason to request these fields, including for restored songs.
+    private var lastCredits: Pair<String, SongCredits>? = null
+
+    suspend fun loadCredits(songId: String): AppResult<SongCredits> {
+        lastCredits?.takeIf { it.first == songId }?.let { return AppResult.Success(it.second) }
+        val result = provider.getSongCredits(songId)
+        if (result is AppResult.Success) lastCredits = songId to result.data
+        return result
     }
 
     fun loadLyricsFor(song: Song, retry: Boolean = false) {

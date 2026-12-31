@@ -14,6 +14,7 @@ import com.personal.saavnplayer.domain.model.PlaylistDetail
 import com.personal.saavnplayer.domain.model.PlaylistSummary
 import com.personal.saavnplayer.domain.model.SearchAllResults
 import com.personal.saavnplayer.domain.model.Song
+import com.personal.saavnplayer.domain.model.SongCredits
 import com.personal.saavnplayer.domain.provider.MusicProvider
 import com.personal.saavnplayer.domain.util.RecommendationLanguageFilter
 import kotlinx.coroutines.Dispatchers
@@ -358,6 +359,24 @@ class JioSaavnProvider(
             }
         }
     }
+
+    override suspend fun getSongCredits(songId: String): AppResult<SongCredits> =
+        withContext(Dispatchers.Default) {
+            if (songId.isBlank()) return@withContext AppResult.Error("No track selected.")
+            val result = executeJson(
+                call = JioSaavnEndpoints.CALL_TRACK_METADATA,
+                params = mapOf("pids" to songId),
+                timeoutSeconds = 5
+            )
+            when (result) {
+                is AppResult.Error -> AppResult.Error("Couldn’t load extra credits.", result.cause)
+                is AppResult.Success -> {
+                    val credits = result.data.asObj()?.let { JioSaavnMapper.parseCredits(it, songId) }
+                    if (credits != null) AppResult.Success(credits)
+                    else AppResult.Error("No extra credits available.")
+                }
+            }
+        }
 
     override suspend fun getLyrics(songId: String): AppResult<LyricsResult> {
         if (songId.isBlank()) return AppResult.Error("No track selected.")

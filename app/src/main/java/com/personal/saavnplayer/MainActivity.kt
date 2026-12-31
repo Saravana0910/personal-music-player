@@ -346,13 +346,18 @@ private fun MusicPlayerRoot(viewModel: MainViewModel) {
                 onOpenQualityPicker = { showActiveQualityDialog = true },
                 onStartRadio = viewModel.playback::startSongRadio,
                 onOpenDetail = viewModel::openPlayerAlbum,
+                onRetryPlayback = player::retryPlayback,
+                loadCredits = viewModel::loadCredits,
                 onClearError = viewModel.playback::clearError
             )
         }
         SnackbarHost(
             hostState = radioHost,
-            modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
-                .padding(bottom = if (showNowPlaying) 12.dp else 78.dp)
+            modifier = if (showNowPlaying) {
+                Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 56.dp)
+            } else {
+                Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 78.dp)
+            }
         )
     }
 

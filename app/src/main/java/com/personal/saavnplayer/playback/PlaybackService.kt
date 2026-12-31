@@ -37,6 +37,7 @@ class PlaybackService : MediaSessionService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var preloadListener: Player.Listener? = null
+    private var streamMonitor: StreamMonitor? = null
     private var mediaSession: MediaSession? = null
     private var player: ExoPlayer? = null
 
@@ -61,7 +62,8 @@ class PlaybackService : MediaSessionService() {
 
         // Use the same Media3 progressive extractor and OkHttp data source as before.
         // More frequent loading checks avoid reading a full 1 MiB per audio buffer decision.
-        val sources = ProgressiveMediaSource.Factory(dataSourceFactory)
+        val monitor = StreamMonitor(serviceScope, (application as MusicApp).playbackController)
+        val sources = ProgressiveMediaSource.Factory(dataSourceFactory, monitor.factory)
             .setContinueLoadingCheckIntervalBytes(BufferPolicy.CHECK_INTERVAL_BYTES)
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
@@ -101,6 +103,8 @@ class PlaybackService : MediaSessionService() {
         setMediaNotificationProvider(notificationProvider)
 
         player = exoPlayer
+        streamMonitor = monitor
+        monitor.attach(exoPlayer)
         mediaSession = session
         observePreloadPreference(exoPlayer)
     }
@@ -164,6 +168,8 @@ class PlaybackService : MediaSessionService() {
         serviceScope.cancel()
         preloadListener?.let { player?.removeListener(it) }
         preloadListener = null
+        streamMonitor?.detach()
+        streamMonitor = null
         player?.release()
         mediaSession?.release()
         mediaSession = null
